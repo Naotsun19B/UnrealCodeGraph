@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS units(
  label TEXT,path TEXT,config TEXT,report TEXT,generation INTEGER,PRIMARY KEY(label,path,config));";
 
 /// Return a path with stable Windows spelling for SQLite keys and compiler options.
-fn canonical(path: &Path) -> Result<String> {
+pub(crate) fn canonical(path: &Path) -> Result<String> {
     let path = fs::canonicalize(path)?;
     let path = path.to_str().context("non UTF-8 path")?;
     Ok(path

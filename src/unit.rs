@@ -1,0 +1,266 @@
+//! Publish per-configuration translation units only while all recorded inputs still match.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{index::canonical, semantic};
+
+/// A newer request for the same configuration supersedes any in-flight compilation.
+const REQUESTS: &str = "CREATE TABLE IF NOT EXISTS requests(
+ label TEXT,path TEXT,config TEXT,serial INTEGER,PRIMARY KEY(label,path,config))";
+
+/// Translate a trusted UBT MSVC response without forwarding output or plugin switches.
+pub fn arguments(response: &Path, engine: &Path) -> Result<Vec<String>> {
+    let root = engine.join("Engine/Source");
+    ensure!(
+        root.is_dir(),
+        "expected an engine installation with Engine/Source"
+    );
+    let mut options = vec![
+        "-fms-extensions".into(),
+        "-fms-compatibility".into(),
+        "-Wno-ignored-attributes".into(),
+        "-Wno-unknown-attributes".into(),
+    ];
+    append_options(response, &root, &mut BTreeSet::new(), &mut options)?;
+    Ok(options)
+}
+
+/// Preserve inline expansion order and reject recursive response files.
+fn append_options(
+    response: &Path,
+    root: &Path,
+    active: &mut BTreeSet<PathBuf>,
+    options: &mut Vec<String>,
+) -> Result<()> {
+    let response = fs::canonicalize(response)?;
+    ensure!(
+        active.len() < 16 && active.insert(response.clone()),
+        "recursive response file"
+    );
+    let contents = fs::read_to_string(&response)?;
+    for line in contents
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+    {
+        let resolve = |value: &str| root.join(value.trim().trim_matches('"'));
+        if let Some(value) = line.strip_prefix('@') {
+            append_options(&resolve(value), root, active, options)?;
+        } else if let Some(value) = line.strip_prefix("/D") {
+            options.push(format!(
+                "-D{}",
+                value.trim().trim_matches('"').replace("\\\"", "\"")
+            ));
+        } else if let Some(value) = line.strip_prefix("/std:") {
+            options.push(format!(
+                "-std={}",
+                if value == "c++latest" { "c++23" } else { value }
+            ));
+        } else {
+            for (prefix, option) in [
+                ("/external:I", "-isystem"),
+                ("/I", "-I"),
+                ("/FI", "-include"),
+            ] {
+                if let Some(value) = line.strip_prefix(prefix) {
+                    options.push(option.into());
+                    options.push(resolve(value).to_string_lossy().into_owned());
+                    break;
+                }
+            }
+        }
+    }
+    active.remove(&response);
+    Ok(())
+}
+
+/// Pending analysis with the exact snapshot and configuration it was started against.
+struct Request {
+    /// Stable label within one database.
+    label: String,
+
+    /// Canonical primary source path.
+    path: String,
+
+    /// Ordered flags and working directory fingerprint.
+    config: String,
+
+    /// Submission order for the same source and configuration.
+    serial: i64,
+
+    /// Local and shared engine revisions.
+    revisions: (i64, i64),
+}
+
+impl Request {
+    /// Reserve a serial without holding a database lock during Clang execution.
+    fn begin(
+        connection: &mut Connection,
+        label: &str,
+        path: &Path,
+        options: &[String],
+    ) -> Result<Self> {
+        let path = canonical(path)?;
+        let config =
+            blake3::hash(&serde_json::to_vec(&(std::env::current_dir()?, options))?).to_string();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute_batch(REQUESTS)?;
+        let revisions = revisions(&transaction, label)?;
+        let hash: String = transaction
+            .query_row(
+                "SELECT hash FROM files WHERE label=? AND path=?",
+                params![label, path],
+                |row| row.get(0),
+            )
+            .context("index this source first")?;
+        ensure!(
+            blake3::hash(&fs::read(&path)?).to_hex().as_str() == hash,
+            "refresh modified source first"
+        );
+        let serial = transaction.query_row(
+            "INSERT INTO requests VALUES(?,?,?,1)
+            ON CONFLICT(label,path,config) DO UPDATE SET serial=serial+1 RETURNING serial",
+            params![label, path, config],
+            |row| row.get(0),
+        )?;
+        transaction.commit()?;
+        Ok(Self {
+            label: label.to_owned(),
+            path,
+            config,
+            serial,
+            revisions,
+        })
+    }
+
+    /// A stale completion must never displace a more recent result.
+    fn publish(&self, connection: &mut Connection, report: &Value) -> Result<()> {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i64 = transaction.query_row(
+            "SELECT serial FROM requests WHERE label=? AND path=? AND config=?",
+            params![self.label, self.path, self.config],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            self.serial == current && self.revisions == revisions(&transaction, &self.label)?,
+            "superseded analysis request"
+        );
+        ensure!(is_current(report), "source changed during analysis");
+        transaction.execute(
+            "INSERT OR REPLACE INTO units VALUES(?,?,?,?,?)",
+            params![
+                self.label,
+                self.path,
+                self.config,
+                report.to_string(),
+                self.revisions.0
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+/// A project request depends on both the project and the shared engine.
+fn revisions(connection: &Connection, label: &str) -> Result<(i64, i64)> {
+    Ok(connection.query_row(
+        "SELECT local.generation, coalesce(shared.generation,0)
+        FROM roots local LEFT JOIN roots shared ON shared.label=local.engine WHERE local.label=?",
+        [label],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
+/// Recheck included files against the exact buffers read by Clang.
+fn is_current(report: &Value) -> bool {
+    let Some(files) = report["files"].as_array() else {
+        return false;
+    };
+    let Some(directory) = report["directory"].as_str() else {
+        return false;
+    };
+    !files.is_empty()
+        && files.iter().all(|file| {
+            let Some(path) = file["path"].as_str() else {
+                return false;
+            };
+            fs::read(Path::new(directory).join(path))
+                .is_ok_and(|bytes| format!("{:X}", Sha256::digest(bytes)) == file["sha256"])
+        })
+}
+
+/// Run a trusted translation unit. The MCP interface never launches a compiler.
+pub fn analyze(database: &Path, label: &str, path: &Path, options: &[String]) -> Result<Value> {
+    let mut connection = Connection::open(database)?;
+    let request = Request::begin(&mut connection, label, path, options)?;
+    let mut report = semantic::analyze(Path::new(&request.path), options)?;
+    report["request"] = json!(request.serial);
+    report["configuration"] = json!(request.config);
+    report["label"] = json!(label);
+    report["revisions"] = json!(request.revisions);
+    if report["status"] != "failed" {
+        request.publish(&mut connection, &report)?;
+    }
+    Ok(report)
+}
+
+/// Retrieve a specific cached analysis by identity without disclosing its compiler arguments.
+pub fn read(connection: &Connection, label: &str, path: &str, config: &str) -> Result<Value> {
+    let encoded: Option<String> = connection
+        .query_row(
+            "SELECT report FROM units WHERE label=? AND path=? AND config=?",
+            params![label, path, config],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(encoded) = encoded else {
+        return Ok(json!({"status":"unverified","reason":"missing analysis"}));
+    };
+    let mut report: Value = serde_json::from_str(&encoded)?;
+    if !is_current(&report) {
+        return Ok(json!({"status":"stale","reason":"analysis inputs changed"}));
+    }
+    report
+        .as_object_mut()
+        .context("invalid report")?
+        .remove("arguments");
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_response_cannot_replace_a_newer_result() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("index.db");
+        let path = directory.path().join("test.cpp");
+        let header = directory.path().join("api.h");
+        fs::write(&path, "#include \"api.h\"\nint run(){ return api(); }")?;
+        fs::write(&header, "int api();")?;
+        crate::index::refresh(&database, "test", directory.path(), None)?;
+        let mut connection = Connection::open(&database)?;
+        let old = Request::begin(&mut connection, "test", &path, &[])?;
+        let report = semantic::analyze(&path, &[])?;
+        fs::write(&header, "long api();")?;
+        let new = analyze(&database, "test", &path, &[])?;
+        assert!(old.publish(&mut connection, &report).is_err());
+        let cached = read(&connection, "test", &old.path, &old.config)?;
+        assert_eq!(cached["request"], new["request"]);
+        assert_eq!(cached["status"], "complete");
+        fs::write(&header, "float api();")?;
+        assert_eq!(
+            read(&connection, "test", &old.path, &old.config)?["status"],
+            "stale"
+        );
+        Ok(())
+    }
+}
