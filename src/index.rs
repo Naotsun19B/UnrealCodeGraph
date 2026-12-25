@@ -267,7 +267,9 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
         "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label
          FROM facts JOIN files USING(label,path)
          WHERE (facts.label=?1 OR facts.label=?2)
-         AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3)
+         AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
+           OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
+             OR substr(facts.name,-length(?3)-2)='->'||?3)))
          ORDER BY files.label,files.path,facts.rowid",
     )?;
     let mut rows = statement.query(params![label, engine, name])?;
@@ -308,6 +310,66 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
     )
 }
 
+/// Report source-level differences without treating an absent match as a removal.
+fn differences(first: &Value, second: &Value) -> Value {
+    let fields = [
+        "return",
+        "parameters",
+        "qualifiers",
+        "attributes",
+        "module",
+        "access",
+        "conditions",
+        "definition",
+        "template",
+    ];
+    json!(
+        fields
+            .into_iter()
+            .filter(|field| first[*field] != second[*field])
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Keep exact overload matches even if another overload cannot be paired.
+fn overloads(before: &Value, after: &Value) -> Vec<Value> {
+    let mut pairs = Vec::new();
+    let (Some(left), Some(right)) = (before["matches"].as_array(), after["matches"].as_array())
+    else {
+        return pairs;
+    };
+    for (index, method) in left.iter().enumerate() {
+        if method["kind"] != "function" || method["stale"] != false {
+            continue;
+        }
+        let same = |other: &Value| {
+            [
+                "kind",
+                "name",
+                "module",
+                "parameters",
+                "qualifiers",
+                "template",
+                "conditions",
+            ]
+            .iter()
+            .all(|field| other[*field] == method[*field])
+        };
+        if left.iter().filter(|other| same(other)).count() != 1 {
+            continue;
+        }
+        let mut candidates = right.iter().enumerate().filter(|(_, other)| same(other));
+        if let Some((target, other)) = candidates.next()
+            && candidates.next().is_none()
+            && other["stale"] == false
+        {
+            pairs.push(json!({"before_index":index,"after_index":target,
+                "changes":differences(method,other)}));
+        }
+    }
+    pairs
+}
+
 /// Compare source spellings only when both sides have one unambiguous, fresh match.
 pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> Result<Value> {
     let before = lookup(connection, left, name)?;
@@ -320,31 +382,45 @@ pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> 
         && first["kind"] == "function"
         && second["kind"] == "function";
     let changes = if comparable {
-        let fields = [
-            "return",
-            "parameters",
-            "qualifiers",
-            "attributes",
-            "module",
-            "access",
-            "conditions",
-            "definition",
-        ];
-        json!(
-            fields
-                .into_iter()
-                .filter(|field| first[*field] != second[*field])
-                .collect::<Vec<_>>()
-        )
+        differences(first, second)
     } else {
         Value::Null
     };
-    Ok(json!({"before":before,"after":after,"changes":changes,"basis":"syntax"}))
+    let pairs = overloads(&before, &after);
+    Ok(json!({"before":before,"after":after,"changes":changes,"pairs":pairs,"basis":"syntax"}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairs_reordered_overloads_but_preserves_module_ambiguity() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("test.db");
+        for (label, source) in [
+            ("old", "void pick(int); void pick(double);"),
+            ("new", "void pick(double); int pick(int);"),
+        ] {
+            let root = directory.path().join(label);
+            fs::create_dir_all(root.join("Core/Public"))?;
+            fs::write(root.join("Core/Public/Main.h"), source)?;
+            refresh(&database, label, &root, None)?;
+        }
+        let connection = reader(&database)?;
+        let result = compare(&connection, "old", "new", "pick")?;
+        assert_eq!(result["pairs"][0]["after_index"], 1);
+        assert_eq!(result["pairs"][0]["changes"], json!(["return"]));
+        assert_eq!(result["pairs"][1]["after_index"], 0);
+        let root = directory.path().join("new");
+        fs::create_dir_all(root.join("Other/Public"))?;
+        fs::write(root.join("Other/Public/Main.h"), "int pick(int);")?;
+        refresh(&database, "new", &root, None)?;
+        let ambiguous = lookup(&connection, "new", "pick")?;
+        assert_eq!(ambiguous["matches"].as_array().unwrap().len(), 3);
+        assert_eq!(ambiguous["status"], "multiple");
+        Ok(())
+    }
 
     #[test]
     fn updates_atomically_and_reuses_engine_across_projects() -> Result<()> {

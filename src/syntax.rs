@@ -107,6 +107,13 @@ impl Extractor<'_> {
                         scope = qualified(text(name));
                         evidence["name"] = json!(scope);
                         evidence["kind"] = json!("function");
+                        if let Some(parent) = node
+                            .parent()
+                            .filter(|parent| parent.kind() == "template_declaration")
+                        {
+                            evidence["template"] =
+                                json!(original[parent.start_byte()..node.start_byte()].trim());
+                        }
                         evidence["return"] =
                             json!(self.masked[node.start_byte()..name.start_byte()].trim());
                         evidence["parameters"] = json!(text(parameters));
