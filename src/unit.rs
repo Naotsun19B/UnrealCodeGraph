@@ -209,6 +209,8 @@ pub fn analyze(database: &Path, label: &str, path: &Path, options: &[String]) ->
     let mut connection = Connection::open(database)?;
     let request = Request::begin(&mut connection, label, path, options)?;
     let mut report = semantic::analyze(Path::new(&request.path), options)?;
+    // Return the exact SQLite key even if Windows normalized separators for Clang.
+    report["source"] = json!(request.path);
     report["request"] = json!(request.serial);
     report["configuration"] = json!(request.config);
     report["label"] = json!(label);
@@ -224,7 +226,7 @@ pub fn read(connection: &Connection, label: &str, path: &str, config: &str) -> R
     let encoded: Option<String> = connection
         .query_row(
             "SELECT report FROM units WHERE label=? AND path=? AND config=?",
-            params![label, path, config],
+            params![label, path.replace('\\', "/"), config],
             |row| row.get(0),
         )
         .optional()?;

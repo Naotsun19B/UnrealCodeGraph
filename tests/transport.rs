@@ -27,6 +27,37 @@ fn run(database: &Path, arguments: &[&str]) -> Result<Value> {
 }
 
 #[test]
+fn cached_path_has_call_locations_and_expires_after_edit() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("index.db");
+    let file = directory.path().join("input.cpp");
+    fs::write(
+        &file,
+        "void finish(){}\nvoid step(){finish();}\nvoid start(){step();}",
+    )?;
+    let source = file.to_str().unwrap();
+    run(&database, &["index", "project", source])?;
+    let report = run(&database, &["analyze", "project", source])?;
+    let arguments = [
+        "path",
+        "project",
+        report["source"].as_str().unwrap(),
+        report["configuration"].as_str().unwrap(),
+        "start",
+        "finish",
+    ];
+    let result = run(&database, &arguments)?;
+    assert_eq!(
+        result["steps"][0]["call"]["location"]["line"], 3,
+        "{result}"
+    );
+    assert_eq!(result["steps"][1]["call"]["location"]["line"], 2);
+    fs::write(&file, "void start(){}")?;
+    assert_eq!(run(&database, &arguments)?["status"], "stale");
+    Ok(())
+}
+
+#[test]
 fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("test db.sqlite");
@@ -95,7 +126,7 @@ fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
         .map(serde_json::from_str)
         .collect::<serde_json::Result<_>>()?;
     assert_eq!(responses.len(), 6);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 4);
     for (response, expected) in responses[2..5].iter().zip([query, comparison, missing]) {
         assert_eq!(response["result"]["structuredContent"], expected);
     }

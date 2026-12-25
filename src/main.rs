@@ -105,6 +105,24 @@ enum Request {
         /// Configuration fingerprint returned by analyze.
         configuration: String,
     },
+
+    /// Find a static call path inside one cached translation unit.
+    Path {
+        /// Index label.
+        label: String,
+
+        /// Source returned by analyze.
+        source: String,
+
+        /// Configuration returned by analyze.
+        configuration: String,
+
+        /// Qualified caller or #ID.
+        from: String,
+
+        /// Qualified destination or #ID.
+        to: String,
+    },
 }
 
 /// Return explicit fallback reasons even when the index is absent.
@@ -116,6 +134,16 @@ fn execute(database: &Path, query: &Request) -> Result<Value> {
     let mut connection = index::reader(database)?;
     let snapshot = connection.transaction()?;
     let mut result = match query {
+        Request::Path {
+            label,
+            source,
+            configuration,
+            from,
+            to,
+        } => {
+            let report = unit::read(&snapshot, label, source, configuration)?;
+            return ucg::graph::path(&report, from, to);
+        }
         Request::Query { label, name } => index::lookup(&snapshot, label, name)?,
         Request::Compare { left, right, name } => index::compare(&snapshot, left, right, name)?,
         Request::Unit {
@@ -132,7 +160,7 @@ fn execute(database: &Path, query: &Request) -> Result<Value> {
                 || needs_source(&result["before"])
                 || needs_source(&result["after"])
         }
-        Request::Unit { .. } => {
+        Request::Unit { .. } | Request::Path { .. } => {
             result["status"] != "complete"
                 || result["calls"].as_array().is_some_and(|calls| {
                     calls.iter().any(|call| call["resolution"] == "unresolved")
