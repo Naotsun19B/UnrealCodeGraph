@@ -1,0 +1,164 @@
+//! Validate owned Clang data before exposing direct call edges.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+
+#[cxx::bridge]
+mod bridge {
+    // SAFETY: C++ copies the data before destroying the translation unit.
+    unsafe extern "C++" {
+        include!("analyze.h");
+        fn analyze(path: &str, source: &str, arguments: &[String]) -> String;
+    }
+}
+
+/// Parse one local file with ordered, trusted compiler arguments.
+pub fn analyze(path: &Path, arguments: &[String]) -> Result<Value> {
+    let path = std::path::absolute(path)?;
+    let source = std::fs::read_to_string(&path)?;
+    let mut options = vec!["-std=c++20".to_owned()];
+    let resources = std::env::current_exe()?
+        .parent()
+        .context("missing executable directory")?
+        .join("../lib/clang/20");
+    if resources.join("include").is_dir() {
+        options.push(format!("-resource-dir={}", resources.display()));
+    }
+    options.extend_from_slice(arguments);
+
+    let encoded = bridge::analyze(
+        path.to_str().context("invalid source path")?,
+        &source,
+        &options,
+    );
+    let mut report: Value = serde_json::from_str(&encoded)?;
+    validate(&mut report)?;
+    report["source"] = json!(path);
+    report["arguments"] = json!(options);
+    report["directory"] = json!(std::env::current_dir()?);
+    Ok(report)
+}
+
+/// Check half-open byte ranges against the original Clang buffers.
+fn check_location(position: &Value, files: &[Value]) -> Result<()> {
+    let path = position["path"].as_str().context("missing source path")?;
+    if path.is_empty() {
+        return Ok(());
+    }
+    let file = files
+        .iter()
+        .find(|file| file["path"] == path)
+        .context("unknown source file")?;
+    let start = position["start"].as_u64().context("invalid range start")?;
+    let end = position["end"].as_u64().context("invalid range end")?;
+    ensure!(
+        start <= end && end <= file["size"].as_u64().context("missing size")?,
+        "invalid source range"
+    );
+    if let Some(spelling) = position.get("spelling") {
+        check_location(spelling, files)?;
+    }
+    Ok(())
+}
+
+/// Reject invalid identities and suppress tentative edges from Clang recovery.
+fn validate(report: &mut Value) -> Result<()> {
+    if report["status"] == "failed" {
+        return Ok(());
+    }
+    let is_complete = report["status"] == "complete";
+    let files = report["files"].as_array().context("missing files")?.clone();
+    let declarations = report["declarations"]
+        .as_array()
+        .context("missing declarations")?;
+    for declaration in declarations {
+        check_location(&declaration["location"], &files)?;
+        if let Some(definition) = declaration.get("definition") {
+            check_location(definition, &files)?;
+        }
+    }
+
+    let count = declarations.len() as u64;
+    for call in report["calls"].as_array_mut().context("missing calls")? {
+        check_location(&call["location"], &files)?;
+        for key in ["caller", "target"] {
+            if let Some(identifier) = call.get(key) {
+                ensure!(
+                    identifier.as_u64().is_some_and(|index| index < count),
+                    "invalid declaration ID"
+                );
+            }
+        }
+        if !is_complete || call["target"].is_null() {
+            call["target"] = Value::Null;
+            call["resolution"] = json!("unresolved");
+            call["reason"] = json!(if is_complete {
+                "indirect or dependent call"
+            } else {
+                "compiler diagnostics"
+            });
+        } else {
+            call["resolution"] = json!("static");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_owners_and_argument_types() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sample.cpp");
+        std::fs::write(
+            &path,
+            concat!(
+                "struct A { static int IsEmpty(); }; struct B { static int IsEmpty(); };\n",
+                "void pick(int, int); void pick(double, int);\n",
+                "void invoke(){ A::IsEmpty(); B::IsEmpty(); pick(1,2); pick(1.5,2); }"
+            ),
+        )?;
+        let mut report = analyze(&path, &[])?;
+        assert_eq!(report["status"], "complete", "{report}");
+        let calls = report["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 4);
+        let targets: Vec<_> = calls
+            .iter()
+            .map(|call| &report["declarations"][call["target"].as_u64().unwrap() as usize])
+            .collect();
+        assert_eq!(targets[0]["name"], "A::IsEmpty");
+        assert_eq!(targets[1]["name"], "B::IsEmpty");
+        assert_ne!(targets[2]["canonical"], targets[3]["canonical"]);
+        report["calls"][0]["target"] = json!(99999);
+        assert!(validate(&mut report).is_err());
+        report["calls"][0]["target"] = json!(0);
+        report["calls"][0]["location"]["end"] = json!(99999);
+        assert!(validate(&mut report).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_build_conditions_separate_and_recovers_from_missing_include() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("on.cpp");
+        let alternate = directory.path().join("off.cpp");
+        let source = "#include \"local.h\"\nvoid invoke(){ pick(); }";
+        std::fs::write(&path, source)?;
+        std::fs::write(&alternate, source)?;
+        let missing = analyze(&path, &[])?;
+        assert_ne!(missing["status"], "complete");
+        assert!(!missing["diagnostics"].as_array().unwrap().is_empty());
+        std::fs::write(
+            directory.path().join("local.h"),
+            "#ifdef ENABLED\nvoid pick();\n#endif\n",
+        )?;
+        let enabled = analyze(&path, &["-DENABLED".to_owned()])?;
+        assert_eq!(enabled["calls"][0]["resolution"], "static", "{enabled}");
+        assert_ne!(analyze(&alternate, &[])?["status"], "complete");
+        Ok(())
+    }
+}

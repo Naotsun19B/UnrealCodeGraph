@@ -1,4 +1,5 @@
 # Local workspaces and credentials
+/target/
 .env
 .env.*
 !.env.example
