@@ -70,6 +70,14 @@ fn append_options(
                 ("/FI", "-include"),
             ] {
                 if let Some(value) = line.strip_prefix(prefix) {
+                    // Clang auto-loads an adjacent MSVC .pch even for a textual -include.
+                    if prefix == "/FI"
+                        && resolve(value)
+                            .file_name()
+                            .is_some_and(|name| name.to_string_lossy().starts_with("SharedPCH."))
+                    {
+                        continue;
+                    }
                     options.push(option.into());
                     options.push(resolve(value).to_string_lossy().into_owned());
                     break;
@@ -237,6 +245,38 @@ pub fn read(connection: &Connection, label: &str, path: &str, config: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_keeps_definitions_but_skips_msvc_precompiled_headers() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("Engine/Source");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("common.rsp"),
+            "/I \"Runtime/Core/Public\"\n/DTEST=1",
+        )?;
+        let response = root.join("source.rsp");
+        fs::write(
+            &response,
+            concat!(
+                "@\"common.rsp\"\n/FI\"SharedPCH.Core.h\"\n/FI\"Definitions.Module.h\"\n",
+                "/Yu\"SharedPCH.Core.h\"\n/Fo\"out.obj\"\n"
+            ),
+        )?;
+        let flags = arguments(&response, directory.path())?;
+        assert!(
+            flags
+                .iter()
+                .any(|flag| flag.ends_with("Definitions.Module.h"))
+        );
+        assert!(flags.iter().any(|flag| flag == "-DTEST=1"));
+        assert!(
+            !flags
+                .iter()
+                .any(|flag| flag.contains("SharedPCH") || flag.contains("out.obj"))
+        );
+        Ok(())
+    }
 
     #[test]
     fn late_response_cannot_replace_a_newer_result() -> Result<()> {
