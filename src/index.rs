@@ -1,0 +1,394 @@
+//! Transactional source snapshots shared by the CLI and the read-only MCP service.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use walkdir::WalkDir;
+
+use crate::syntax;
+
+/// Tables separate input ownership from per-file facts and on-demand semantic results.
+const SCHEMA: &str = "
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS roots(
+ label TEXT PRIMARY KEY, root TEXT NOT NULL, engine TEXT, build TEXT, generation INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS files(
+ label TEXT,path TEXT,hash TEXT,module TEXT,recovered INTEGER,PRIMARY KEY(label,path));
+CREATE TABLE IF NOT EXISTS facts(label TEXT,path TEXT,name TEXT,kind TEXT,data TEXT);
+CREATE INDEX IF NOT EXISTS names ON facts(label,name);
+CREATE INDEX IF NOT EXISTS sources ON facts(label,path);
+CREATE TABLE IF NOT EXISTS units(
+ label TEXT,path TEXT,config TEXT,report TEXT,generation INTEGER,PRIMARY KEY(label,path,config));";
+
+/// Return a path with stable Windows spelling for SQLite keys and compiler options.
+fn canonical(path: &Path) -> Result<String> {
+    let path = fs::canonicalize(path)?;
+    let path = path.to_str().context("non UTF-8 path")?;
+    Ok(path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .replace('\\', "/"))
+}
+
+/// Resolve UE engine and project descriptors without executing project files.
+fn root_path(input: &Path) -> Result<PathBuf> {
+    let root = if input.is_file()
+        && input
+            .extension()
+            .is_some_and(|extension| extension == "uproject" || extension == "uplugin")
+    {
+        input.parent().context("descriptor without parent")?
+    } else {
+        input
+    };
+    let root = if root.join("Engine/Build/Build.version").exists() {
+        root.join("Engine")
+    } else {
+        root.to_owned()
+    };
+    Ok(PathBuf::from(canonical(&root)?))
+}
+
+/// Find a UE module by its rules file or its public/private source layout.
+fn module_name(path: &Path) -> String {
+    for ancestor in path.ancestors().skip(1) {
+        if let Some(name) = ancestor.file_name().and_then(|name| name.to_str())
+            && (ancestor.join(format!("{name}.Build.cs")).is_file()
+                || ["Public", "Private", "Classes"]
+                    .iter()
+                    .any(|section| ancestor.join(section).is_dir()))
+        {
+            return name.to_owned();
+        }
+    }
+    String::new()
+}
+
+/// Keep generated build products and VCS metadata out of the syntax scan.
+fn collect(root: &Path) -> Result<BTreeSet<String>> {
+    let mut paths = BTreeSet::new();
+    let walker = WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some(
+                        "Intermediate"
+                            | "Binaries"
+                            | "Saved"
+                            | "DerivedDataCache"
+                            | "Content"
+                            | ".git"
+                            | ".vs"
+                            | "ThirdParty"
+                    )
+                )
+        });
+    for entry in walker {
+        let entry = entry?;
+        if entry.file_type().is_file() {
+            let path = entry.path();
+            if matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("h" | "cpp" | "hpp" | "inl" | "cc" | "cxx")
+            ) || path.to_string_lossy().ends_with(".Build.cs")
+            {
+                paths.insert(canonical(path)?);
+            }
+        }
+    }
+    ensure!(!paths.is_empty(), "no indexable source files");
+    Ok(paths)
+}
+
+/// Open only existing snapshots when servicing queries.
+pub fn reader(database: &Path) -> Result<Connection> {
+    Ok(Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
+}
+
+/// Atomically replace changed files. Labels cannot be rebound to unrelated source trees.
+pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>) -> Result<Value> {
+    ensure!(
+        !label.is_empty() && engine != Some(label),
+        "invalid index identity"
+    );
+    let root = root_path(input)?;
+    let root_name = root.to_str().context("invalid root")?;
+    let mut connection = Connection::open(database)?;
+    connection.execute_batch(SCHEMA)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let paths = collect(&root)?;
+    let version = root
+        .ancestors()
+        .map(|directory| directory.join("Build/Build.version"))
+        .find(|candidate| candidate.is_file());
+    let build = version
+        .map(fs::read_to_string)
+        .transpose()?
+        .unwrap_or_default();
+    if !build.is_empty() {
+        serde_json::from_str::<Value>(&build)?;
+    }
+    if let Some(engine_label) = engine {
+        ensure!(
+            transaction
+                .query_row(
+                    "SELECT engine IS NULL FROM roots WHERE label=?",
+                    [engine_label],
+                    |row| row.get::<_, bool>(0)
+                )
+                .optional()?
+                .unwrap_or(false),
+            "unknown engine label"
+        );
+    }
+
+    transaction.execute(
+        "INSERT OR IGNORE INTO roots VALUES(?,?,?,'',0)",
+        params![label, root_name, engine],
+    )?;
+    let (owner, previous, old_engine, generation): (String, String, Option<String>, i64) =
+        transaction.query_row(
+            "SELECT root,build,engine,generation FROM roots WHERE label=?",
+            [label],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+    ensure!(
+        owner == root_name && old_engine.as_deref() == engine,
+        "index belongs to a different input or engine"
+    );
+    let mut stored = transaction
+        .prepare("SELECT path,hash FROM files WHERE label=?")?
+        .query_map([label], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let mut parser = syntax::parser()?;
+    let mut changed = 0;
+    let mut hashes = BTreeMap::new();
+    for path in &paths {
+        let bytes = fs::read(path)?;
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        hashes.insert(path, hash.clone());
+        if stored.remove(path).as_ref() == Some(&hash) {
+            continue;
+        }
+        let source =
+            std::str::from_utf8(&bytes).with_context(|| format!("invalid UTF-8: {path}"))?;
+        let (facts, recovered) = if path.ends_with(".Build.cs") {
+            (syntax::dependencies(source), false)
+        } else {
+            syntax::extract(&mut parser, source)?
+        };
+        transaction.execute("DELETE FROM facts WHERE label=? AND path=?", [label, path])?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)",
+            params![label, path, hash, module_name(Path::new(path)), recovered],
+        )?;
+        let mut insert = transaction.prepare_cached("INSERT INTO facts VALUES(?,?,?,?,?)")?;
+        for fact in facts {
+            insert.execute(params![
+                label,
+                path,
+                fact["name"].as_str(),
+                fact["kind"].as_str(),
+                fact.to_string()
+            ])?;
+        }
+        changed += 1;
+    }
+    for path in stored.keys() {
+        transaction.execute("DELETE FROM facts WHERE label=? AND path=?", [label, path])?;
+        transaction.execute("DELETE FROM files WHERE label=? AND path=?", [label, path])?;
+    }
+
+    let updated = changed > 0 || !stored.is_empty() || previous != build;
+    let next = generation + i64::from(updated);
+    if updated {
+        ensure!(collect(&root)? == paths, "input set changed while indexing");
+        for (path, hash) in hashes {
+            ensure!(
+                blake3::hash(&fs::read(path)?).to_hex().as_str() == hash,
+                "input changed: {path}"
+            );
+        }
+        transaction.execute(
+            "UPDATE roots SET build=?,generation=? WHERE label=?",
+            params![build, next, label],
+        )?;
+        // Invalidate dependents conservatively, including shared engine consumers.
+        transaction.execute(
+            "DELETE FROM units WHERE label=? OR label IN (SELECT label FROM roots WHERE engine=?)",
+            [label, label],
+        )?;
+    }
+    let recovered: i64 = transaction.query_row(
+        "SELECT count(*) FROM files WHERE label=? AND recovered=1",
+        [label],
+        |row| row.get(0),
+    )?;
+    transaction.commit()?;
+    Ok(
+        json!({"label":label,"files":paths.len(),"changed":changed,"deleted":stored.len(),
+        "generation":next,"files_with_recovery":recovered}),
+    )
+}
+
+/// Return evidence for exact names or qualified suffixes. Absence never proves removal.
+pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value> {
+    let metadata = connection
+        .query_row(
+            "SELECT generation,build,engine FROM roots WHERE label=?",
+            [label],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((generation, build, engine)) = metadata else {
+        return Ok(
+            json!({"label":label,"status":"unverified","reason":"missing index","matches":[]}),
+        );
+    };
+    let mut statement = connection.prepare(
+        "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label
+         FROM facts JOIN files USING(label,path)
+         WHERE (facts.label=?1 OR facts.label=?2)
+         AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3)
+         ORDER BY files.label,files.path,facts.rowid",
+    )?;
+    let mut rows = statement.query(params![label, engine, name])?;
+    let mut matches = Vec::new();
+    let mut freshness = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let mut fact: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let path: String = row.get(1)?;
+        let hash: String = row.get(3)?;
+        let fresh = freshness.entry(path.clone()).or_insert_with(|| {
+            fs::read(&path).is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == hash)
+        });
+        fact["path"] = json!(path);
+        fact["module"] = json!(row.get::<_, String>(2)?);
+        fact["hash"] = json!(hash);
+        fact["recovered"] = json!(row.get::<_, bool>(4)?);
+        fact["origin"] = json!(row.get::<_, String>(5)?);
+        fact["stale"] = json!(!*fresh);
+        matches.push(fact);
+    }
+    let status = if matches.is_empty() {
+        "not_found_in_scope"
+    } else if matches.iter().any(|fact| fact["stale"] == true) {
+        "stale"
+    } else if matches.len() > 1 {
+        "multiple"
+    } else {
+        "candidate"
+    };
+    let build: Value = if build.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&build)?
+    };
+    Ok(
+        json!({"label":label,"generation":generation,"engine":engine,"build":build,
+        "status":status,"matches":matches,"compiler":"unverified","link":"unverified"}),
+    )
+}
+
+/// Compare source spellings only when both sides have one unambiguous, fresh match.
+pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> Result<Value> {
+    let before = lookup(connection, left, name)?;
+    let after = lookup(connection, right, name)?;
+    let first = &before["matches"][0];
+    let second = &after["matches"][0];
+    let comparable = before["status"] == "candidate"
+        && after["status"] == "candidate"
+        && first["name"] == second["name"]
+        && first["kind"] == "function"
+        && second["kind"] == "function";
+    let changes = if comparable {
+        let fields = [
+            "return",
+            "parameters",
+            "qualifiers",
+            "attributes",
+            "module",
+            "access",
+            "conditions",
+            "definition",
+        ];
+        json!(
+            fields
+                .into_iter()
+                .filter(|field| first[*field] != second[*field])
+                .collect::<Vec<_>>()
+        )
+    } else {
+        Value::Null
+    };
+    Ok(json!({"before":before,"after":after,"changes":changes,"basis":"syntax"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_atomically_and_reuses_engine_across_projects() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("Core/Public");
+        fs::create_dir_all(&root)?;
+        let path = root.join("Api.h");
+        let database = directory.path().join("index.db");
+        fs::write(&path, "namespace Test { int read(); }")?;
+        assert_eq!(refresh(&database, "engine", &root, None)?["generation"], 1);
+        let connection = reader(&database)?;
+        for project in ["one", "two"] {
+            let folder = directory.path().join(project);
+            fs::create_dir(&folder)?;
+            fs::write(folder.join("use.cpp"), "void run(){ read(); }")?;
+            refresh(&database, project, &folder, Some("engine"))?;
+            assert_eq!(
+                lookup(&connection, project, "Test::read")?["matches"][0]["origin"],
+                "engine"
+            );
+            assert!(refresh(&database, "engine", &folder, None).is_err());
+        }
+        assert_eq!(refresh(&database, "engine", &root, None)?["changed"], 0);
+        fs::write(&path, "namespace Test { void write(); }")?;
+        let extra = root.join("Z.h");
+        fs::write(&extra, [255])?;
+        assert!(refresh(&database, "engine", &root, None).is_err());
+        assert_eq!(
+            lookup(&connection, "engine", "Test::read")?["status"],
+            "stale"
+        );
+        fs::write(&extra, "int added();")?;
+        assert_eq!(refresh(&database, "engine", &root, None)?["changed"], 2);
+        fs::remove_file(extra)?;
+        assert_eq!(refresh(&database, "engine", &root, None)?["deleted"], 1);
+        assert_eq!(
+            lookup(&connection, "one", "Test::write")?["status"],
+            "candidate"
+        );
+        assert_eq!(
+            lookup(&connection, "engine", "added")?["status"],
+            "not_found_in_scope"
+        );
+        assert!(compare(&connection, "missing", "engine", "Test::write")?["changes"].is_null());
+        Ok(())
+    }
+}
