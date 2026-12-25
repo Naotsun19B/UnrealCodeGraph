@@ -1,0 +1,187 @@
+//! Local command line and newline-delimited MCP transport.
+
+mod mcp;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use ucg::{index, unit};
+
+/// Index Unreal C++ sources and inspect evidence offline.
+#[derive(Parser)]
+#[command(version)]
+struct Options {
+    /// Local SQLite store. Use a separate file per trust boundary.
+    #[arg(long, global = true, default_value = "ucg.db")]
+    db: PathBuf,
+
+    /// Operation to perform.
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// Mutating commands are intentionally unavailable over MCP.
+#[derive(Subcommand)]
+enum Command {
+    /// Refresh a labeled source directory, descriptor or individual file.
+    Index {
+        /// Persistent name for this exact source root.
+        label: String,
+
+        /// Directory, .uproject, .uplugin or source file.
+        source: PathBuf,
+
+        /// Existing engine index shared with this project.
+        #[arg(long)]
+        engine: Option<String>,
+    },
+
+    /// Analyze one indexed translation unit with trusted Clang flags after --.
+    Analyze {
+        /// Index containing the file.
+        label: String,
+
+        /// Main translation unit.
+        source: PathBuf,
+
+        /// Trusted UBT .cpp.obj.rsp with MSVC switches.
+        #[arg(long, requires = "engine_root")]
+        response: Option<PathBuf>,
+
+        /// Engine installation containing Engine/Source.
+        #[arg(long, requires = "response")]
+        engine_root: Option<PathBuf>,
+
+        /// Additional ordered Clang flags.
+        #[arg(last = true)]
+        arguments: Vec<String>,
+    },
+
+    /// Start a read-only stdio MCP server.
+    Mcp,
+
+    /// Run a read-only query.
+    #[command(flatten)]
+    Read(Request),
+}
+
+/// A shared request shape keeps CLI and MCP results identical.
+#[derive(Subcommand, Deserialize, Serialize)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    /// Find declarations, calls and dependencies by name.
+    Query {
+        /// Engine or project label.
+        label: String,
+
+        /// C++ name, optionally qualified.
+        name: String,
+    },
+
+    /// Compare two indexed versions, retaining both sets of evidence.
+    Compare {
+        /// Earlier index label.
+        left: String,
+
+        /// Later index label.
+        right: String,
+
+        /// Qualified method name.
+        name: String,
+    },
+
+    /// Read cached call edges by source and configuration from analyze.
+    Unit {
+        /// Index label.
+        label: String,
+
+        /// Source path returned by analyze.
+        source: String,
+
+        /// Configuration fingerprint returned by analyze.
+        configuration: String,
+    },
+}
+
+/// Return explicit fallback reasons even when the index is absent.
+fn execute(database: &Path, query: &Request) -> Result<Value> {
+    if !database.try_exists()? {
+        return Ok(json!({"status":"unverified","fallback":true,"reason":"missing database"}));
+    }
+
+    let mut connection = index::reader(database)?;
+    let snapshot = connection.transaction()?;
+    let mut result = match query {
+        Request::Query { label, name } => index::lookup(&snapshot, label, name)?,
+        Request::Compare { left, right, name } => index::compare(&snapshot, left, right, name)?,
+        Request::Unit {
+            label,
+            source,
+            configuration,
+        } => unit::read(&snapshot, label, source, configuration)?,
+    };
+    snapshot.commit()?;
+    let fallback = match query {
+        Request::Query { .. } => needs_source(&result),
+        Request::Compare { .. } => {
+            result["changes"].is_null()
+                || needs_source(&result["before"])
+                || needs_source(&result["after"])
+        }
+        Request::Unit { .. } => {
+            result["status"] != "complete"
+                || result["calls"].as_array().is_some_and(|calls| {
+                    calls.iter().any(|call| call["resolution"] == "unresolved")
+                })
+        }
+    };
+    result["fallback"] = json!(fallback);
+    Ok(result)
+}
+
+/// Only one fresh, unconditional declaration is sufficient for a syntax lookup.
+fn needs_source(result: &Value) -> bool {
+    let fact = &result["matches"][0];
+    result["status"] != "candidate"
+        || fact["recovered"] == true
+        || matches!(fact["kind"].as_str(), Some("call" | "dependency"))
+        || fact["conditions"]
+            .as_array()
+            .is_some_and(|guard| !guard.is_empty())
+}
+
+/// Keep stdout machine-readable, including when Clang reports diagnostics.
+fn main() -> Result<()> {
+    let options = Options::parse();
+    let database = &options.db;
+    let result = match options.command {
+        Command::Index {
+            label,
+            source,
+            engine,
+        } => index::refresh(database, &label, &source, engine.as_deref())?,
+        Command::Analyze {
+            label,
+            source,
+            response,
+            engine_root,
+            arguments,
+        } => {
+            let mut flags = if let Some(response) = response {
+                unit::arguments(&response, &engine_root.context("missing engine root")?)?
+            } else {
+                Vec::new()
+            };
+            flags.extend(arguments);
+            unit::analyze(database, &label, &source, &flags)?
+        }
+        Command::Mcp => return mcp::serve(database),
+        Command::Read(query) => execute(database, &query)?,
+    };
+    println!("{}", serde_json::to_string(&result)?);
+    Ok(())
+}
