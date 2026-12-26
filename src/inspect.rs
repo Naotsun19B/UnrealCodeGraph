@@ -209,12 +209,48 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
         );
     }
     let needs_source = results.iter().any(|result| result["fallback"] == true);
-    Ok(json!({"basis":"syntax","files":files,"results":results,"fallback":needs_source}))
+    let mut reply = json!({"basis":"syntax","results":results,"fallback":needs_source});
+    if brief && let Some(root) = common_root(&files) {
+        reply["file_root"] = json!(root);
+        reply["files"] = json!(
+            files
+                .iter()
+                .map(|file| &file[root.len()..])
+                .collect::<Vec<_>>()
+        );
+    } else {
+        reply["files"] = json!(files);
+    }
+    Ok(reply)
+}
+
+/// Share a directory only when the saved bytes exceed the extra JSON field.
+fn common_root(files: &[String]) -> Option<&str> {
+    let first = files.first()?;
+    first
+        .rmatch_indices('/')
+        .map(|(offset, _)| &first[..=offset])
+        .find(|root| {
+            root.len() * files.len().saturating_sub(1) > 16
+                && files.iter().all(|file| file.starts_with(root))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paths with similar directory names must round trip exactly.
+    #[test]
+    fn shares_only_complete_directory_components() {
+        let files = [
+            "D:/projects/shared/a/input.h",
+            "D:/projects/shared/ab/input.h",
+        ]
+        .map(String::from);
+        assert_eq!(common_root(&files), Some("D:/projects/shared/"));
+        assert_eq!(common_root(&files[..1]), None);
+    }
 
     /// Compact evidence must keep both overloads and never read changed source into replies.
     #[test]
