@@ -341,7 +341,16 @@ impl Extractor<'_> {
                 }
                 if let Some(mut declarator) = node.child_by_field_name("declarator") {
                     while declarator.kind() != "function_declarator" {
-                        let Some(inner) = declarator.child_by_field_name("declarator") else {
+                        // References have a single unnamed child in the C++ grammar.
+                        let inner = if declarator.kind() == "reference_declarator" {
+                            let mut children = declarator.walk();
+                            declarator
+                                .named_children(&mut children)
+                                .find(|child| !child.is_extra())
+                        } else {
+                            declarator.child_by_field_name("declarator")
+                        };
+                        let Some(inner) = inner else {
                             break;
                         };
                         declarator = inner;
@@ -630,7 +639,8 @@ mod tests {
     fn retains_slot_methods_and_user_arguments() -> Result<()> {
         let source = concat!(
             "struct Slot { SLATE_SLOT_BEGIN_ARGS_OneMixin(Slot, Base)\n",
-            "SLATE_ATTRIBUTE(int, Size)\n void AutoWidth() {} SLATE_SLOT_END_ARGS() };\n",
+            "SLATE_ATTRIBUTE(int, Size)\n FSlotArguments& AutoWidth() {return *this;} ",
+            "SLATE_SLOT_END_ARGS() };\n",
             "struct Widget { SLATE_USER_ARGS(Widget) {}\n",
             "SLATE_STYLE_ARGUMENT(StyleType, Style)\n SLATE_SLOT_ARGUMENT(Slot, Slots)\n",
             "SLATE_EVENT_DEPRECATED(5, \"old\", Event, OnClick)\n SLATE_END_ARGS() };"

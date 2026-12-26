@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 6;
+const SYNTAX_REVISION: i64 = 7;
 
 /// Keep older path-based databases usable without an automatic multi-gigabyte migration.
 fn is_compact(connection: &Connection) -> Result<bool> {
