@@ -31,13 +31,17 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
     .expect("static C++ text pattern")
 });
 
-/// Only recognize complete, single-line invocations with known argument positions.
+/// Recognize typed Slate arguments with nested function signatures and ordinary UE macros.
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
+        r"\b(SLATE_(?:ARGUMENT|EVENT))[ \t]*\(\s*",
+        r"(?:[^(),;\r\n/]+|\((?:[^();/]*|\([^();/]*\))*\))+,",
+        r"\s*([a-zA-Z_]\w*)\s*\)|",
         r"\b(SLATE_(?:BEGIN_ARGS|USER_ARGS|END_ARGS|ATTRIBUTE(?:_DEPRECATED)?|",
-        r"ARGUMENT(?:_DEFAULT|_DEPRECATED)?|ITEMS_SOURCE_ARGUMENT|",
-        r"EVENT(?:_DEPRECATED)?|DEFAULT_SLOT|NAMED_SLOT|STYLE_ARGUMENT|SLOT_ARGUMENT|",
+        r"ARGUMENT(?:_DEFAULT|_DEPRECATED)|ITEMS_SOURCE_ARGUMENT|",
+        r"EVENT_DEPRECATED|DEFAULT_SLOT|NAMED_SLOT|STYLE_ARGUMENT|SLOT_ARGUMENT|",
         r"DECLARE_WIDGET(?:_API)?|METADATA_TYPE|IM_TYPE_DATA|",
+        r"PRIVATE_(?:ATTRIBUTE|ARGUMENT)_(?:VARIABLE|FUNCTION)|",
         r"SLOT_BEGIN_ARGS(?:_OneMixin|_TwoMixins|_ThreeMixins|_FourMixins)?|SLOT_END_ARGS)|",
         r"(?:BEGIN|END)_SHADER_PARAMETER_STRUCT|RENDER_TARGET_BINDING_SLOTS|",
         r"(?:BEGIN_(?:GLOBAL_SHADER_PARAMETER|UNIFORM_BUFFER)_STRUCT(?:_WITH_CONSTRUCTOR)?|",
@@ -61,10 +65,69 @@ const CONSTRUCTOR_OFFSET: usize = "struct F{".len();
 /// Original symbol and invocation for a parser placeholder.
 type Macros<'a> = BTreeMap<usize, (&'a str, &'a str)>;
 
+/// Track only handwritten Slate scopes. A nested function cannot inherit the alias.
+fn handwritten_scopes(source: &str) -> BTreeMap<usize, &'static str> {
+    static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+        r"\b(?:struct|class)\s+(?:\w+_API\s+)?(FSlateBaseNamedArgs|TSlateBaseNamedArgs)\b[^;{}]*\{",
+        r"|\b(?:using\s+WidgetArgsType\s*=[^;{}]+|typedef\s+[^;{}]+\s+WidgetArgsType)\s*;",
+        r"|[{}]|\bSLATE_\w+\s*\("
+    )).expect("static scope markers")
+    });
+    let mut output = BTreeMap::new();
+    if !source.contains("WidgetArgsType") && !source.contains("SLATE_PRIVATE_") {
+        return output;
+    }
+
+    let mut protected = PROTECTED.find_iter(source).peekable();
+    let mut scopes = Vec::new();
+    for capture in MARKERS.captures_iter(source) {
+        let token = capture.get(0).expect("marker");
+        while protected
+            .next_if(|part| part.end() <= token.start())
+            .is_some()
+        {}
+        if protected
+            .peek()
+            .is_some_and(|part| part.start() <= token.start())
+        {
+            continue;
+        }
+
+        match token.as_str() {
+            "{" => scopes.push(""),
+            "}" => {
+                scopes.pop();
+            }
+            text if text.ends_with('{') => scopes.push(if capture[1].starts_with('F') {
+                "VARIABLE"
+            } else {
+                "FUNCTION"
+            }),
+            text if text.ends_with(';') => {
+                if let Some(scope) = scopes.last_mut()
+                    && scope.is_empty()
+                {
+                    *scope = "ALIAS";
+                }
+            }
+            _ => {
+                if let Some(scope) = scopes.last()
+                    && !scope.is_empty()
+                {
+                    output.insert(token.start(), *scope);
+                }
+            }
+        }
+    }
+    output
+}
+
 /// Never infer a member from an unpaired block or unfamiliar argument syntax.
 fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
     let mut macros = BTreeMap::new();
     let mut blocks = Vec::new();
+    let handwritten = handwritten_scopes(source);
     let mut protected = PROTECTED.find_iter(source).peekable();
     for captures in DECLARATION.captures_iter(source) {
         let span = captures.get(0).expect("full match");
@@ -79,8 +142,13 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
             continue;
         }
 
-        let kind = captures.get(1).expect("macro name").as_str();
-        let arguments = captures.get(2).expect("macro arguments").as_str();
+        let kind = captures
+            .get(1)
+            .or_else(|| captures.get(3))
+            .expect("macro name")
+            .as_str();
+        let arguments = captures.get(4).map_or("", |part| part.as_str());
+        let typed_name = captures.get(2).map(|part| part.as_str());
         let is_slate = kind.starts_with("SLATE_");
         let mut parts = arguments.split(',').map(str::trim);
         let first = parts.next().unwrap_or_default();
@@ -127,6 +195,42 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
             continue;
         }
         let Some((end, block)) = blocks.last_mut() else {
+            let Some(&scope) = handwritten.get(&span.start()) else {
+                continue;
+            };
+            let is_private = kind.starts_with("SLATE_PRIVATE_");
+            if !is_slate
+                || kind.ends_with("END_ARGS")
+                || !(if is_private {
+                    kind.ends_with(scope)
+                } else {
+                    scope == "ALIAS"
+                })
+            {
+                continue;
+            }
+
+            let name = if kind == "SLATE_EVENT_DEPRECATED" {
+                parts.nth(2)
+            } else {
+                typed_name.or_else(|| parts.next())
+            };
+            if let Some(name) = name
+                && !name.is_empty()
+                && name
+                    .chars()
+                    .all(|character| character == '_' || character.is_alphanumeric())
+            {
+                let placeholder = if scope == "VARIABLE" {
+                    "int x"
+                } else {
+                    "int x;"
+                };
+                let bytes = &mut masked[span.range()];
+                blank_macro(bytes);
+                bytes[..placeholder.len()].copy_from_slice(placeholder.as_bytes());
+                macros.insert(span.start(), (name, span.as_str()));
+            }
             continue;
         };
         let (name, replacement) = match kind {
@@ -141,6 +245,7 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
                 }
                 ("", "};")
             }
+            "SLATE_EVENT" | "SLATE_ARGUMENT" => (typed_name.unwrap_or_default(), "int x;"),
             "SLATE_EVENT_DEPRECATED" => (parts.nth(2).unwrap_or_default(), "int x;"),
             "RENDER_TARGET_BINDING_SLOTS" => ("RenderTargets", "int x;"),
             access
@@ -176,7 +281,7 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
         }
         for (invocation, symbol, placeholder) in complete {
             let bytes = &mut masked[invocation.range()];
-            bytes.fill(b' ');
+            blank_macro(bytes);
             bytes[..placeholder.len()].copy_from_slice(placeholder.as_bytes());
             if !symbol.is_empty() {
                 macros.insert(invocation.start(), (symbol, invocation.as_str()));
@@ -184,6 +289,15 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
         }
     }
     macros
+}
+
+/// Preserve physical coordinates after a multiline invocation.
+fn blank_macro(bytes: &mut [u8]) {
+    for byte in bytes {
+        if !matches!(*byte, b'\n' | b'\r') {
+            *byte = b' ';
+        }
+    }
 }
 
 /// Keep pending siblings off the thread stack, including for very deep expression chains.
@@ -322,7 +436,16 @@ impl Extractor<'_> {
             && !spelling.starts_with("SLATE_SLOT_BEGIN_ARGS")
             && !spelling.starts_with("BEGIN_")
         {
-            evidence["name"] = json!(qualified(name));
+            let is_storage = spelling.starts_with("SLATE_PRIVATE_")
+                && spelling
+                    .split('(')
+                    .next()
+                    .is_some_and(|kind| kind.trim_end().ends_with("_VARIABLE"));
+            evidence["name"] = if is_storage {
+                json!(qualified(&format!("_{name}")))
+            } else {
+                json!(qualified(name))
+            };
             evidence["kind"] = json!("macro_member");
             if spelling
                 .split('(')
@@ -785,6 +908,57 @@ mod tests {
         assert!(events[1]["target"].is_null());
         assert_eq!(events[2]["action"], "invoke");
         assert_eq!(events[3]["action"], "unbind");
+        Ok(())
+    }
+
+    /// Nested commas belong to the callback type. The next line must retain its coordinate.
+    #[test]
+    fn extracts_nested_and_multiline_slate_arguments() -> Result<()> {
+        let source = concat!(
+            "struct Widget { SLATE_BEGIN_ARGS(Widget) {}\n",
+            "SLATE_ARGUMENT(TFunction<void(int, bool)>, Sort)\n",
+            "SLATE_EVENT(Delegate<void(Fn<void(int)>)>, Visit)\n",
+            "SLATE_ARGUMENT(\r\n int, Count);\nSLATE_END_ARGS()\nvoid After(); };"
+        );
+        let (facts, _recovered) = extract(&mut parser()?, source)?;
+        for (member, line) in [("Sort", 2), ("Visit", 3), ("Count", 4)] {
+            assert!(facts.iter().any(|fact| fact["name"]
+                == format!("Widget::FArguments::{member}")
+                && fact["line"] == line
+                && fact["kind"] == "macro_member"));
+        }
+        assert!(
+            facts
+                .iter()
+                .any(|fact| fact["name"] == "Widget::After" && fact["line"] == 7)
+        );
+        Ok(())
+    }
+
+    /// Handwritten widget scopes must not leak into methods or adjacent classes.
+    #[test]
+    fn distinguishes_handwritten_arguments_and_storage() -> Result<()> {
+        let source = concat!(
+            "struct Axis {using WidgetArgsType = Other;\n",
+            "SLATE_EVENT(Event, Changed)\n void Run(){SLATE_ARGUMENT(int, Fake);}\n};\n",
+            "struct FSlateBaseNamedArgs { SLATE_PRIVATE_ATTRIBUTE_VARIABLE(int, Count) = 1; };\n",
+            "struct TSlateBaseNamedArgs { SLATE_PRIVATE_ATTRIBUTE_FUNCTION(int, Count) };\n",
+            "struct Unrelated { /* using WidgetArgsType = Other; */ SLATE_EVENT(Event, False); };"
+        );
+        let (facts, _recovered) = extract(&mut parser()?, source)?;
+        let members: Vec<_> = facts
+            .iter()
+            .filter(|fact| fact["kind"] == "macro_member")
+            .map(|fact| fact["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "Axis::Changed",
+                "FSlateBaseNamedArgs::_Count",
+                "TSlateBaseNamedArgs::Count"
+            ]
+        );
         Ok(())
     }
 
