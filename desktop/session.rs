@@ -168,9 +168,18 @@ impl Session {
                 std::fs::write(self.history_path(), "[]")?;
                 Ok(json!({}))
             }
-            "source" => Ok(json!({"path":native::pick(false)})),
+            "source" | "asset" => Ok(json!({"path":native::pick(operation)})),
+            "blueprint" => {
+                let path = Path::new(text("path"));
+                ensure!(
+                    path.extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("uasset")),
+                    ".uasset を選択してください"
+                );
+                ucg::blueprint::inspect(path)
+            }
             "database" => {
-                if let Some(path) = native::pick(true) {
+                if let Some(path) = native::pick(operation) {
                     index::maintenance::list(&path)?;
                     self.database = path;
                     self.facts.clear();
@@ -259,12 +268,11 @@ impl Session {
                     .context("result")?;
                 let source = model::preview(fact)?;
                 if operation == "editor" {
-                    let url = editor_url(
+                    open_editor(
                         text("editor"),
                         fact["path"].as_str().context("path")?,
                         fact["line"].as_u64().context("line")?,
                     )?;
-                    native::open(&url)?;
                 }
                 Ok(json!({"source":source}))
             }
@@ -328,6 +336,81 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
     Ok(json!({"incoming":incoming,"outgoing":outgoing,"limited":limited}))
 }
 
+/// Locate only known installations. Never run a program specified by the page or the index.
+fn installed_editor(editor: &str) -> Option<PathBuf> {
+    let programs = PathBuf::from(std::env::var_os("ProgramFiles")?);
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs");
+    let mut candidates = Vec::new();
+    match editor {
+        "code" => {
+            for root in [local, programs] {
+                candidates.push(root.join("Microsoft VS Code/Code.exe"));
+            }
+        }
+        "rider" => {
+            for root in [local, programs.join("JetBrains")] {
+                if let Ok(items) = root.read_dir() {
+                    for item in items.flatten() {
+                        if item.file_name().to_string_lossy().starts_with("Rider") {
+                            candidates.push(item.path().join("bin/rider64.exe"));
+                        }
+                    }
+                }
+            }
+        }
+        "visual" => {
+            for version in ["18", "2022", "2019"] {
+                for edition in ["Community", "Professional", "Enterprise"] {
+                    candidates.push(programs.join(format!(
+                        "Microsoft Visual Studio/{version}/{edition}/Common7/IDE/devenv.exe"
+                    )));
+                }
+            }
+        }
+        _ => return None,
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+/// Use distinct arguments so spaces, Unicode, and punctuation remain literal.
+fn editor_arguments(editor: &str, path: &str, line: u64) -> Result<Vec<String>> {
+    ensure!(
+        path.as_bytes().get(1) == Some(&b':') && path.as_bytes().get(2) == Some(&b'/') && line > 0,
+        "ローカルファイルを指定してください"
+    );
+    match editor {
+        "code" => Ok(vec!["--goto".into(), format!("{path}:{line}")]),
+        "rider" => Ok(vec!["--line".into(), line.to_string(), path.into()]),
+        "visual" => Ok(vec![
+            "/Edit".into(),
+            path.into(),
+            "/Command".into(),
+            format!("Edit.Goto {line}"),
+        ]),
+        _ => bail!("unknown editor"),
+    }
+}
+
+/// Fall back to a registered editor URL when no standard installation was found.
+fn open_editor(editor: &str, path: &str, line: u64) -> Result<()> {
+    let arguments = editor_arguments(editor, path, line)?;
+    if let Some(program) = installed_editor(editor) {
+        let mut child = std::process::Command::new(&program)
+            .args(arguments)
+            .current_dir(program.parent().context("editor directory")?)
+            .spawn()?;
+        std::thread::spawn(move || {
+            if let Err(error) = child.wait() {
+                eprintln!("editor: {error}");
+            }
+        });
+        return Ok(());
+    }
+    native::open(&editor_url(editor, path, line)?)
+}
+
 /// Percent-encode all URL delimiters except normalized file path separators.
 fn editor_url(editor: &str, path: &str, line: u64) -> Result<String> {
     ensure!(
@@ -388,6 +471,19 @@ mod tests {
             "vscode://file/C:/My%20%23/A.cpp:9"
         );
         assert!(editor_url("cmd", "C:/x", 1).is_err());
+        assert_eq!(
+            editor_arguments("rider", "C:/My #/A.cpp", 9)?,
+            ["--line", "9", "C:/My #/A.cpp"]
+        );
+        assert_eq!(
+            editor_arguments("code", "C:/My #/A.cpp", 9)?,
+            ["--goto", "C:/My #/A.cpp:9"]
+        );
+        assert_eq!(
+            editor_arguments("visual", "C:/My #/A.cpp", 9)?[3],
+            "Edit.Goto 9"
+        );
+        assert!(editor_arguments("cmd", "C:/A.cpp", 9).is_err());
         Ok(())
     }
 }

@@ -52,11 +52,11 @@ pub(super) fn open(url: &str) -> Result<()> {
 }
 
 /// Keep the current directory stable while the user chooses a trusted file.
-pub(super) fn pick(is_database: bool) -> Option<PathBuf> {
-    let filter = wide(if is_database {
-        "SQLite\0*.db;*.sqlite;*.sqlite3\0All\0*.*\0"
-    } else {
-        "Unreal / C++\0*.uproject;*.uplugin;*.cpp;*.h\0All\0*.*\0"
+pub(super) fn pick(kind: &str) -> Option<PathBuf> {
+    let filter = wide(match kind {
+        "database" => "SQLite\0*.db;*.sqlite;*.sqlite3\0All\0*.*\0",
+        "asset" => "Blueprint\0*.uasset\0",
+        _ => "Unreal / C++\0*.uproject;*.uplugin;*.cpp;*.h\0All\0*.*\0",
     });
     let mut buffer = vec![0u16; 32768];
     let mut options = dialogs::OPENFILENAMEW {

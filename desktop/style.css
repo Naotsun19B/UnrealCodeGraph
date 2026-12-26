@@ -1,3 +1,4 @@
+#blueprint{width:min(680px,96vw)}#inspect{margin-top:20px}#nodes{overflow:auto;max-height:42vh;margin-top:10px}
 *{box-sizing:border-box}
 :root{color-scheme:dark;--bg:#101218;--surface:#191c25;--edge:#303541;--hint:#9ba6bc;--accent:#aa9aff;--mint:#65dcc4;--mono:Consolas,"Yu Gothic UI",monospace}
 body{margin:0;display:grid;grid-template-columns:250px minmax(0,1fr);background:var(--bg);color:#eef1fb;font:14px "Segoe UI","Yu Gothic UI",sans-serif}

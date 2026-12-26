@@ -314,7 +314,7 @@ fn parse(bytes: &[u8]) -> Result<Value> {
 }
 
 /// Read a bounded standalone asset. No asset code is loaded by this command.
-pub(super) fn inspect(path: &Path) -> Result<Value> {
+pub fn inspect(path: &Path) -> Result<Value> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_ASSET + 1)

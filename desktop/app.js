@@ -214,6 +214,53 @@ other.onchange = () => query.value && search();
 byId("search").onsubmit = event => {event.preventDefault();search();};
 byId("clear").onclick = async () => {await api("clear");recent([]);};
 byId("db").onclick = async () => show(await api("database"));
+byId("asset").onclick = () => byId("blueprint").showModal();
+byId("dismiss").onclick = () => byId("blueprint").close();
+byId("browse").onclick = async () => {
+    const {path} = await api("asset");
+    if (path) {
+        byId("assetPath").value = path;
+        byId("inspect").requestSubmit();
+    }
+};
+let assetRequest = 0;
+byId("assetPath").oninput = () => {
+    assetRequest++;
+    byId("nodes").replaceChildren();
+    byId("filter").hidden = true;
+    byId("summary").textContent = "";
+};
+byId("inspect").onsubmit = async event => {
+    event.preventDefault();
+    byId("assetPath").oninput();
+    const current = assetRequest;
+    const summary = byId("summary"), filter = byId("filter");
+    summary.textContent = "アセットを読み込んでいます…";
+    try {
+        const data = await api("blueprint", {path:byId("assetPath").value});
+        if (current !== assetRequest) return;
+        summary.textContent = "関数呼び出しノード " + data.call_nodes.length + " 件  ·  未読 " + data.skipped.length
+            + " 件  ·  実行経路は未確認。" + (label.value ? " 選択すると名前で C++ を検索します。" : "");
+        filter.hidden = !data.call_nodes.length;
+        filter.value = "";
+        filter.oninput = () => {
+            const matches = data.call_nodes.filter(row => row.function.toLowerCase().includes(filter.value.toLowerCase()));
+            byId("nodes").replaceChildren(...matches.slice(0,500).map(row => {
+                const item = button(row.function, () => {
+                    byId("blueprint").close();
+                    jump(row.function);
+                }, "entry");
+                item.disabled = !label.value;
+                item.append(el("small", (row.owner || (row.self_context ? "Self" : "所有者未確認")) + "  ·  " + row.node + "  ·  #" + row.export));
+                return item;
+            }));
+            if (matches.length > 500) byId("nodes").append(el("small","先頭500件を表示中。関数名を絞り込んでください。"));
+        };
+        filter.oninput();
+    } catch (reason) {
+        if (current === assetRequest) summary.textContent = reason.message;
+    }
+};
 byId("open").onclick = () => api("editor",{generation:found.generation,id:selected,editor:byId("editor").value});
 byId("copy").onclick = async () => {
     await navigator.clipboard.writeText(found.rows[selected].path);

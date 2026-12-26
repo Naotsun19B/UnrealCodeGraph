@@ -2,7 +2,6 @@
 
 mod artifacts;
 mod batch;
-mod blueprint;
 mod discovery;
 mod inspect;
 mod mcp;
@@ -446,7 +445,7 @@ fn main() -> Result<()> {
     };
     let result = match options.command {
         Command::List => maintenance::list(database)?,
-        Command::Blueprint { asset } => blueprint::inspect(&asset)?,
+        Command::Blueprint { asset } => ucg::blueprint::inspect(&asset)?,
         Command::CheckReflection {
             label,
             name,

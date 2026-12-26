@@ -24,10 +24,14 @@ to yourself. **終了** stops the local process. Idle sessions expire after four
    to search again. Incoming edges match by spelling. Outgoing edges use indexed
    definition files and caller names. Overloads may overlap. These are syntax
    candidates, limited to eight per direction, not runtime targets.
-6. **エディターで開く** requests a file and line via VS Code or JetBrains Rider
-   (requires the corresponding URL handler). The last 30 distinct searches per
+6. **エディターで開く** requests a file and line via an installed VS Code, Rider or
+   Visual Studio in a standard location. VS Code and Rider can also use registered
+   URL handlers. The last 30 distinct searches per
    database are saved locally under `%USERPROFILE%\.unrealcodegraph`. Use **消去**
    to clear the current database's history.
+7. **Blueprint を調べる** reads supported uncooked UE5 assets directly. Select
+   a function reference to search by name in the current C++ index. The owning
+   type and runtime dispatch must still be checked.
 
 To open a CLI workspace directly, run `ucg-desktop.exe --db C:\Work\game.db`.
 The browser searches up to eight candidates per label. Use a more specific

@@ -14,13 +14,14 @@
   <select id="label" aria-label="検索対象"></select>
   <div id="stats"></div>
   <div class="pair"><button id="add">＋ 索引を追加</button><button id="refresh">更新</button></div>
+  <button id="asset">◇　Blueprint を調べる</button>
   <hr>
   <div class="caption">検索履歴 <button id="clear" class="plain">消去</button></div>
   <div id="history"></div>
   <footer><span><i></i> ローカル接続</span><button class="plain" id="exit">終了</button></footer>
 </aside>
 <main>
-  <header><h1>コード探索</h1><select id="editor" aria-label="エディター"><option value="code">VS Code</option><option value="rider">Rider</option></select></header>
+  <header><h1>コード探索</h1><select id="editor" aria-label="エディター"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
   <form id="search">
     <div class="bar"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><input id="query" placeholder="関数、クラス、修飾名を検索" autocomplete="off" required aria-label="シンボル名"><kbd>Ctrl K</kbd><button class="primary">検索 ↵</button></div>
     <nav><div id="modes"></div><select aria-label="比較先" id="other" hidden></select><span id="status" role="status"></span></nav>
@@ -49,6 +50,16 @@
   <label for="newLabel">ラベル</label><input id="newLabel" placeholder="例  GameEditor" required>
   <div class="pair"><button type="button" id="back">キャンセル</button><button class="primary">索引を作成</button></div>
 </form>
+</dialog>
+<dialog id="blueprint">
+  <div class="pair"><h2>Blueprint の関数参照</h2><button id="dismiss">閉じる</button></div>
+  <form id="inspect">
+    <label for="assetPath">未調理の UE5 アセット</label>
+    <div class="pair"><input required id="assetPath" placeholder="ファイルのパスを貼り付け"><button type="button" id="browse">参照…</button><button class="primary">解析</button></div>
+  </form>
+  <p id="summary" role="status"></p>
+  <input id="filter" placeholder="関数名を絞り込み" aria-label="関数名を絞り込み" hidden>
+  <div id="nodes"></div>
 </dialog>
 <dialog id="busy"><h2>索引を更新中</h2><progress></progress><p id="progress"></p><button id="cancel">中止</button></dialog>
 <script>/*APP*/</script>
