@@ -110,6 +110,82 @@ fn validate(report: &mut Value) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Validate static owners and specialization locations independently of local IDs.
+    #[test]
+    fn resolves_inherited_overloads_templates_and_deduced_types() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("dispatch.cpp");
+        std::fs::write(
+            &path,
+            concat!(
+                "struct Base { virtual void update(); void emit(int); };\n",
+                "struct Derived : Base { using Base::emit; void emit(double);\n",
+                "void update() override; };\n",
+                "template<class T> T identity(T input) { return input; }\n",
+                "void run(Derived& value, Base& base, void (*indirect)()) {\n",
+                "auto& alias = value;\n",
+                "alias.emit(1);\n",
+                "alias.emit(1.25);\n",
+                "base.update();\n",
+                "alias.update();\n",
+                "auto first = identity(4);\n",
+                "auto second = identity(3.5);\n",
+                "indirect();\n",
+                "}\n"
+            ),
+        )?;
+        let report = analyze(&path, &[])?;
+        assert_eq!(report["status"], "complete", "{report}");
+        let calls = report["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 7);
+        let expected = [
+            ("Base::emit", 1, false),
+            ("Derived::emit", 2, false),
+            ("Base::update", 1, true),
+            ("Derived::update", 3, true),
+            ("identity", 4, false),
+            ("identity", 4, false),
+        ];
+        let mut signatures = Vec::new();
+        for (index, (name, line, is_virtual)) in expected.into_iter().enumerate() {
+            let call = &calls[index];
+            assert_eq!(call["location"]["line"], index + 7);
+            assert_eq!(call["resolution"], "static");
+            assert_eq!(call["virtual"], is_virtual);
+            let target = &report["declarations"][call["target"].as_u64().unwrap() as usize];
+            assert_eq!(target["name"], name);
+            assert_eq!(target["location"]["line"], line);
+            signatures.push(&target["canonical"]);
+        }
+        assert_eq!(signatures[4], "int (int)");
+        assert_eq!(signatures[5], "double (double)");
+        assert_eq!(calls[6]["resolution"], "unresolved");
+        assert!(calls[6]["target"].is_null());
+        Ok(())
+    }
+
+    /// A recoverable type error invalidates even apparently direct calls in this unit.
+    #[test]
+    fn ambiguous_call_diagnostics_prevent_tentative_edges() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("ambiguous.cpp");
+        std::fs::write(
+            &path,
+            "void ok(); void pick(long); void pick(double); void run(){ok(); pick(1);}",
+        )?;
+        let report = analyze(&path, &[])?;
+        assert_eq!(report["status"], "partial");
+        assert!(!report["diagnostics"].as_array().unwrap().is_empty());
+        let calls = report["calls"].as_array().unwrap();
+        assert!(!calls.is_empty());
+        assert!(
+            calls
+                .iter()
+                .all(|call| { call["resolution"] == "unresolved" && call["target"].is_null() })
+        );
+        Ok(())
+    }
+
     #[test]
     fn distinguishes_owners_and_argument_types() -> Result<()> {
         let directory = tempfile::tempdir()?;
