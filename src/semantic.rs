@@ -140,6 +140,37 @@ fn validate(report: &mut Value) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Qualified and final calls cannot dispatch to other overrides.
+    #[test]
+    fn distinguishes_explicit_dispatch_and_reference_aliases() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("aliases.cpp");
+        std::fs::write(
+            &path,
+            concat!(
+                "struct Base { virtual void run(); }; struct Child:Base{void run() final;};",
+                "void test(Base& base,Child& child,int& result,int value){",
+                "base.run(); base.Base::run(); child.run();",
+                "int& alias=result; int& second=alias; second=value;",
+                "int copy=result; int& local=copy; local=value;}"
+            ),
+        )?;
+        let report = analyze(&path, &[])?;
+        assert_eq!(report["status"], "complete");
+        let calls = report["calls"].as_array().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call["may_dispatch"] == true)
+                .collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert_eq!(report["transfers"].as_array().unwrap().len(), 1);
+        assert_eq!(report["transfers"][0]["to"], 2);
+        assert_eq!(report["transfers"][0]["from"]["parameter"], 3);
+        Ok(())
+    }
+
     /// Validate static owners and specialization locations independently of local IDs.
     #[test]
     fn resolves_inherited_overloads_templates_and_deduced_types() -> Result<()> {
@@ -186,6 +217,7 @@ mod tests {
             assert_eq!(target["name"], name);
             if name == "identity" {
                 assert_eq!(target["template_origin"]["line"], 4);
+                assert_eq!(target["template_arguments"][0], target["deduced_return"]);
                 assert_eq!(
                     target["deduced_return"],
                     if index == 4 { "int" } else { "double" }

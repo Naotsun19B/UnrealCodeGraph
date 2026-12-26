@@ -269,7 +269,7 @@ fn dependencies_of_parameter(report: &Value, seed: usize) -> Result<Vec<Value>> 
     let mut incoming = BTreeMap::<u64, Vec<&Value>>::new();
     for edge in report["calls"].as_array().context("missing calls")? {
         if let Some(target) = edge["target"].as_u64()
-            && edge["virtual"] == false
+            && edge.get("may_dispatch").unwrap_or(&edge["virtual"]) == false
             && edge["caller"].is_u64()
         {
             incoming.entry(target).or_default().push(edge);

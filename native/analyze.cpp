@@ -99,7 +99,14 @@ namespace
 
 			const auto* callee = call->getDirectCallee();
 			const auto* method = llvm::dyn_cast_or_null<CXXMethodDecl>(callee);
-			Object edge{{"location", evidence(position)}, {"virtual", method && method->isVirtual()}};
+			const auto* member = llvm::dyn_cast<MemberExpr>(call->getCallee()->IgnoreParenImpCasts());
+			const bool mayDispatch = method && method->isVirtual() && !isFinal(method) &&
+				!isFinal(method->getParent()) && (!member || member->performsVirtualDispatch(language));
+			Object edge{
+				{"location", evidence(position)},
+				{"virtual", method && method->isVirtual()},
+				{"may_dispatch", mayDispatch}
+			};
 			if (caller)
 			{
 				edge["caller"] = record(caller);
@@ -154,18 +161,50 @@ namespace
 		Array transfers;
 
 	private:
+		// Compare attribute tags directly so static builds do not require imported RTTI helpers.
+		static bool isFinal(const Decl* declaration)
+		{
+			for (const auto* attribute : declaration->attrs())
+			{
+				if (attribute->getKind() == attr::Final)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		// A unity wrapper establishes the preprocessor context but does not own the requested calls.
 		bool selected(const SourceLocation position) const
 		{
 			return manager.getFileID(manager.getExpansionLoc(position)) == selectedFile;
 		}
 
-		// Exclude captured parameters of outer functions.
+		// Follow direct local lvalue bindings only. Conversions may instead bind a temporary.
 		const ParmVarDecl* formal(const Expr* expression) const
 		{
-			const auto* reference = llvm::dyn_cast<DeclRefExpr>(expression->IgnoreParenImpCasts());
-			const auto* parameter = reference ? llvm::dyn_cast<ParmVarDecl>(reference->getDecl()) : nullptr;
-			return parameter && parameter->getDeclContext() == caller ? parameter : nullptr;
+			llvm::SmallPtrSet<const VarDecl*, 8> visited;
+			const auto* current = expression->IgnoreParenImpCasts();
+			while (const auto* reference = llvm::dyn_cast<DeclRefExpr>(current))
+			{
+				const auto* variable = llvm::dyn_cast<VarDecl>(reference->getDecl());
+				if (!variable || variable->getDeclContext() != caller || !visited.insert(variable).second)
+				{
+					break;
+				}
+
+				if (const auto* parameter = llvm::dyn_cast<ParmVarDecl>(variable))
+				{
+					return parameter;
+				}
+
+				if (!variable->hasLocalStorage() || !variable->hasInit() || !variable->getType()->isLValueReferenceType())
+				{
+					break;
+				}
+				current = variable->getInit()->IgnoreParens();
+			}
+			return nullptr;
 		}
 
 		// Follow immutable scalar copies inside this function, excluding pointers and references.
@@ -269,6 +308,18 @@ namespace
 					symbol["template_origin"] = evidence(primary->getLocation());
 					symbol["pattern"] = primary->getTemplatedDecl()->getType().getAsString();
 					symbol["deduced_return"] = function->getReturnType().getCanonicalType().getAsString();
+					if (const auto* specialization = function->getTemplateSpecializationArgs())
+					{
+						Array parameters;
+						for (const auto& argument : specialization->asArray())
+						{
+							std::string spelling;
+							llvm::raw_string_ostream output(spelling);
+							argument.print(function->getASTContext().getPrintingPolicy(), output, true);
+							parameters.push_back(spelling);
+						}
+						symbol["template_arguments"] = std::move(parameters);
+					}
 				}
 
 				if (const auto* method = llvm::dyn_cast<CXXMethodDecl>(function))
