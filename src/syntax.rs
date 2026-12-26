@@ -34,7 +34,9 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
 /// Only recognize complete, single-line invocations with known argument positions.
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"\b(SLATE_(?:BEGIN_ARGS|END_ARGS|ATTRIBUTE|ARGUMENT|EVENT|DEFAULT_SLOT|NAMED_SLOT)|",
+        r"\b(SLATE_(?:BEGIN_ARGS|USER_ARGS|END_ARGS|ATTRIBUTE|ARGUMENT(?:_DEFAULT)?|",
+        r"EVENT(?:_DEPRECATED)?|DEFAULT_SLOT|NAMED_SLOT|STYLE_ARGUMENT|SLOT_ARGUMENT|",
+        r"SLOT_BEGIN_ARGS(?:_OneMixin|_TwoMixins|_ThreeMixins|_FourMixins)?|SLOT_END_ARGS)|",
         r"BEGIN_SHADER_PARAMETER_STRUCT|END_SHADER_PARAMETER_STRUCT|RENDER_TARGET_BINDING_SLOTS|",
         r"SHADER_PARAMETER(?:_ARRAY|_TEXTURE|_SAMPLER|_SRV|_UAV|_RDG_TEXTURE|_RDG_BUFFER_SRV)?)",
         r"[ \t]*\(([^()\r\n]*)\)",
@@ -54,7 +56,7 @@ type Macros<'a> = BTreeMap<usize, (&'a str, &'a str)>;
 /// Never infer a member from an unpaired block or unfamiliar argument syntax.
 fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
     let mut macros = BTreeMap::new();
-    let mut block = Vec::new();
+    let mut blocks = Vec::new();
     let mut protected = PROTECTED.find_iter(source).peekable();
     for captures in DECLARATION.captures_iter(source) {
         let span = captures.get(0).expect("full match");
@@ -74,26 +76,38 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
         let is_slate = kind.starts_with("SLATE_");
         let mut parts = arguments.split(',').map(str::trim);
         let first = parts.next().unwrap_or_default();
-        let (name, replacement) = match kind {
-            "SLATE_BEGIN_ARGS" | "BEGIN_SHADER_PARAMETER_STRUCT" => {
-                block.clear();
-                if is_slate {
-                    ("FArguments", SLATE_OPEN)
-                } else {
-                    (first, "struct F{")
-                }
+        let opening = match kind {
+            "SLATE_BEGIN_ARGS" | "SLATE_USER_ARGS" => {
+                Some(("SLATE_END_ARGS", "FArguments", SLATE_OPEN))
             }
-            "SLATE_END_ARGS" | "END_SHADER_PARAMETER_STRUCT" => ("", "};"),
+            "BEGIN_SHADER_PARAMETER_STRUCT" => {
+                Some(("END_SHADER_PARAMETER_STRUCT", first, "struct F{"))
+            }
+            slot if slot.starts_with("SLATE_SLOT_BEGIN_ARGS") => {
+                Some(("SLATE_SLOT_END_ARGS", "FSlotArguments", "struct F{"))
+            }
+            _ => None,
+        };
+        if let Some((end, symbol, placeholder)) = opening {
+            blocks.push((end, vec![(span, symbol, placeholder)]));
+            continue;
+        }
+        let Some((end, block)) = blocks.last_mut() else {
+            continue;
+        };
+        let (name, replacement) = match kind {
+            "SLATE_END_ARGS" | "SLATE_SLOT_END_ARGS" | "END_SHADER_PARAMETER_STRUCT" => {
+                if kind != *end {
+                    blocks.clear();
+                    continue;
+                }
+                ("", "};")
+            }
+            "SLATE_EVENT_DEPRECATED" => (parts.nth(2).unwrap_or_default(), "int x;"),
             "RENDER_TARGET_BINDING_SLOTS" => ("RenderTargets", "int x;"),
             _ => (parts.next().unwrap_or_default(), "int x;"),
         };
-        if block.is_empty() && !replacement.starts_with("struct") {
-            continue;
-        }
-        if block
-            .first()
-            .is_some_and(|&(slate, _, _, _)| slate != is_slate)
-        {
+        if end.starts_with("SLATE_") != is_slate {
             continue;
         }
         if replacement != "};"
@@ -104,11 +118,20 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
         {
             continue;
         }
-        block.push((is_slate, span, name, replacement));
+        block.push((span, name, replacement));
         if replacement != "};" {
             continue;
         }
-        for (_, invocation, symbol, placeholder) in block.drain(..) {
+        let (_, complete) = blocks.pop().expect("matched block");
+        if complete[0].1.is_empty()
+            || !complete[0]
+                .1
+                .chars()
+                .all(|character| character == '_' || character.is_alphanumeric())
+        {
+            continue;
+        }
+        for (invocation, symbol, placeholder) in complete {
             let bytes = &mut masked[invocation.range()];
             bytes.fill(b' ');
             bytes[..placeholder.len()].copy_from_slice(placeholder.as_bytes());
@@ -234,6 +257,8 @@ impl Extractor<'_> {
         if let Some(&(name, spelling)) = invocation
             && node.kind() == "field_declaration"
             && !spelling.starts_with("SLATE_BEGIN_ARGS")
+            && !spelling.starts_with("SLATE_USER_ARGS")
+            && !spelling.starts_with("SLATE_SLOT_BEGIN_ARGS")
             && !spelling.starts_with("BEGIN_SHADER_PARAMETER_STRUCT")
         {
             evidence["name"] = json!(qualified(name));
@@ -277,7 +302,10 @@ impl Extractor<'_> {
                     .start_byte()
                     .checked_sub(CONSTRUCTOR_OFFSET)
                     .and_then(|start| self.macros.get(&start))
-                    .is_some_and(|entry| entry.1.starts_with("SLATE_BEGIN_ARGS"))
+                    .is_some_and(|entry| {
+                        entry.1.starts_with("SLATE_BEGIN_ARGS")
+                            || entry.1.starts_with("SLATE_USER_ARGS")
+                    })
                 {
                     // Skip only the invented signature. Initializers may contain real calls.
                     let mut cursor = node.walk();
@@ -311,6 +339,12 @@ impl Extractor<'_> {
                         scope = qualified(text(name));
                         evidence["name"] = json!(scope);
                         evidence["kind"] = json!("function");
+                        if text(name).starts_with("SLATE_")
+                            || text(name).starts_with("SHADER_PARAMETER")
+                            || text(name) == "RIGVM_METHOD"
+                        {
+                            evidence["kind"] = json!("macro_unresolved");
+                        }
                         if let Some(parent) = node
                             .parent()
                             .filter(|parent| parent.kind() == "template_declaration")
@@ -468,6 +502,37 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Slate slots can contain handwritten methods alongside generated fields.
+    #[test]
+    fn retains_slot_methods_and_user_arguments() -> Result<()> {
+        let source = concat!(
+            "struct Slot { SLATE_SLOT_BEGIN_ARGS_OneMixin(Slot, Base)\n",
+            "SLATE_ATTRIBUTE(int, Size)\n void AutoWidth() {} SLATE_SLOT_END_ARGS() };\n",
+            "struct Widget { SLATE_USER_ARGS(Widget) {}\n",
+            "SLATE_STYLE_ARGUMENT(StyleType, Style)\n SLATE_SLOT_ARGUMENT(Slot, Slots)\n",
+            "SLATE_EVENT_DEPRECATED(5, \"old\", Event, OnClick)\n SLATE_END_ARGS() };"
+        );
+        let (facts, has_errors) = extract(&mut parser()?, source)?;
+        assert!(!has_errors, "{facts:?}");
+        for name in [
+            "Slot::FSlotArguments::Size",
+            "Slot::FSlotArguments::AutoWidth",
+            "Widget::FArguments::Slots",
+            "Widget::FArguments::Style",
+            "Widget::FArguments::OnClick",
+        ] {
+            assert!(facts.iter().any(|fact| fact["name"] == name), "{facts:?}");
+        }
+        assert_eq!(
+            facts
+                .iter()
+                .filter(|fact| fact["kind"] == "function")
+                .count(),
+            1
+        );
+        Ok(())
+    }
 
     /// A long left-associated expression must retain both ends without overflowing the stack.
     #[test]

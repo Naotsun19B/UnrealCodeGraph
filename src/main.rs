@@ -252,7 +252,7 @@ fn needs_source(result: &Value) -> bool {
             .unwrap_or(fact["recovered"] == true)
         || matches!(
             fact["kind"].as_str(),
-            Some("call" | "dependency" | "macro_member" | "macro_type")
+            Some("call" | "dependency" | "macro_member" | "macro_type" | "macro_unresolved")
         )
         || fact["conditions"]
             .as_array()
