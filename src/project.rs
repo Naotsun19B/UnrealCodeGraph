@@ -93,6 +93,27 @@ fn combine(connection: &Connection, label: &str, configuration: Option<&str>) ->
     )
 }
 
+/// Resolve known derived declarations by USR without selecting a runtime target.
+fn dispatch_candidates(symbols: &[Value], root: usize) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let mut queue = VecDeque::from([root]);
+    while let Some(current) = queue.pop_front() {
+        let Some(identity) = symbols[current]["usr"].as_str() else {
+            continue;
+        };
+        for (id, symbol) in symbols.iter().enumerate() {
+            if symbol["base_usrs"]
+                .as_array()
+                .is_some_and(|bases| bases.iter().any(|base| base == identity))
+                && found.insert(id)
+            {
+                queue.push_back(id);
+            }
+        }
+    }
+    found
+}
+
 /// Return static paths with per-source provenance and explicit coverage gaps.
 pub fn trace(connection: &Connection, label: &str, from: &str, to: &str) -> Result<Value> {
     trace_configured(connection, label, from, to, None)
@@ -291,16 +312,18 @@ pub fn explore_configured(
         .iter()
         .enumerate()
         .filter_map(|(id, symbol)| {
-            (symbol["name"] == name
-                || format!("#{id}") == name
-                || (mode == "overrides"
-                    && symbol["overrides"]
-                        .as_array()
-                        .is_some_and(|bases| bases.iter().any(|base| base == name))))
-            .then_some(id)
+            (symbol["name"] == name || format!("#{id}") == name).then_some(id)
         })
         .collect();
     let mut seen = BTreeSet::from_iter(seeds.iter().copied());
+    let mut dispatch = Vec::new();
+    if mode == "overrides" {
+        for &seed in &seeds {
+            let candidates = dispatch_candidates(symbols, seed);
+            seen.extend(&candidates);
+            dispatch.push(json!({"base":seed,"possible_overrides":candidates}));
+        }
+    }
     let mut queue = VecDeque::from(seeds.clone());
     let mut edges = Vec::new();
     let mut writes = Vec::new();
@@ -350,13 +373,13 @@ pub fn explore_configured(
         .collect();
     let status = if seeds.is_empty() {
         "not_found_in_scope"
-    } else if !is_unique && mode != "overrides" {
+    } else if !is_unique {
         "ambiguous"
     } else {
         "static"
     };
     Ok(json!({"status":status,"configuration_filter":configuration,
-        "seeds":seeds,"symbols":selected,"edges":edges,
+        "seeds":seeds,"symbols":selected,"edges":edges,"dispatch":dispatch,
         "transfers":writes,"dependencies":dependencies,
         "unresolved":unresolved,"skipped":report["skipped"],
         "scope":"analyzed units only, direct dependencies, zero-based parameters",
@@ -455,7 +478,8 @@ mod tests {
         )?;
         fs::write(
             &second,
-            "static int Local(){return 2;} int End(int value){return value;}
+            "static int Local(){return 2;} int End(int value){const int copy=value;return copy;}
+            int Mutable(int value){int copy=value;copy++;return copy;}
             int Middle(int value){return End(value);}
             void Write(int value,int& output){output=value;}
             struct Base { virtual void Run(){} }; struct Child:Base{void Run() override{}};",
@@ -496,6 +520,10 @@ mod tests {
             json!([])
         );
         let chain = explore(&reader, "demo", "flow", "Start")?;
+        assert_eq!(
+            explore(&reader, "demo", "flow", "Mutable")?["dependencies"],
+            json!([])
+        );
         assert_eq!(chain["dependencies"][0]["to"], "return");
         assert_eq!(
             chain["dependencies"][0]["evidence"]
@@ -505,12 +533,14 @@ mod tests {
             5
         );
         assert_eq!(
-            explore(&reader, "demo", "overrides", "Base::Run")?["seeds"]
+            explore(&reader, "demo", "overrides", "Base::Run")?["symbols"]
                 .as_array()
                 .unwrap()
                 .len(),
             2
         );
+        assert_eq!(explore(&reader,"demo","overrides","Base::Run")?["dispatch"][0]
+            ["possible_overrides"].as_array().unwrap().len(),1);
         fs::write(&second, "")?;
         assert_eq!(
             trace(&reader, "demo", "Start", "End")?["status"],

@@ -1,5 +1,7 @@
 #include "analyze.h"
 #include <clang/AST/RecursiveASTVisitor.h>
+#include <clang/AST/DeclTemplate.h>
+#include <clang/AST/Attr.h>
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/ASTUnit.h>
 #include <clang/Index/USRGeneration.h>
@@ -166,20 +168,40 @@ namespace
 			return parameter && parameter->getDeclContext() == caller ? parameter : nullptr;
 		}
 
-		// Preserve only immediate dependencies, never guess through arbitrary expressions.
+		// Follow immutable scalar copies inside this function, excluding pointers and references.
 		Object origin(const Expr* expression)
 		{
-			if (const auto* parameter = formal(expression))
+			const auto* current = expression->IgnoreParenImpCasts();
+			Array copies;
+			llvm::SmallPtrSet<const VarDecl*, 8> visited;
+			while (const auto* use = llvm::dyn_cast<DeclRefExpr>(current))
+			{
+				const auto* local = llvm::dyn_cast<VarDecl>(use->getDecl());
+				if (
+					!local || !local->hasLocalStorage() || !local->hasInit() ||
+					local->getDeclContext() != caller || llvm::isa<ParmVarDecl>(local) ||
+					!local->getType().isConstQualified() || local->getType().isVolatileQualified() ||
+					!local->getType()->isArithmeticType() || !visited.insert(local).second
+				)
+				{
+					break;
+				}
+				copies.push_back(evidence(local->getLocation()));
+				current = local->getInit()->IgnoreParenImpCasts();
+			}
+
+			if (const auto* parameter = formal(current))
 			{
 				return Object{
 					{"parameter", parameter->getFunctionScopeIndex()},
-					{"reference", parameter->getType()->isLValueReferenceType()}
+					{"reference", copies.empty() && parameter->getType()->isLValueReferenceType()},
+					{"copies", std::move(copies)}
 				};
 			}
 
-			if (const auto* nested = llvm::dyn_cast<CallExpr>(expression->IgnoreParenImpCasts()))
+			if (const auto* nested = llvm::dyn_cast<CallExpr>(current))
 			{
-				return Object{{"call", evidence(nested->getExprLoc())}};
+				return Object{{"call", evidence(nested->getExprLoc())}, {"copies", std::move(copies)}};
 			}
 			return Object{{"unresolved", true}};
 		}
@@ -231,13 +253,38 @@ namespace
 					symbol["external"] = function->isExternallyVisible();
 				}
 
+				for (const auto* attribute : function->attrs())
+				{
+					if (attribute->getKind() == attr::DLLExport)
+					{
+						symbol["dll_export"] = true;
+					}
+					else if (attribute->getKind() == attr::DLLImport)
+					{
+						symbol["dll_import"] = true;
+					}
+				}
+				if (const auto* primary = function->getPrimaryTemplate())
+				{
+					symbol["template_origin"] = evidence(primary->getLocation());
+					symbol["pattern"] = primary->getTemplatedDecl()->getType().getAsString();
+					symbol["deduced_return"] = function->getReturnType().getCanonicalType().getAsString();
+				}
+
 				if (const auto* method = llvm::dyn_cast<CXXMethodDecl>(function))
 				{
 					Array overrides;
+					Array baseIdentities;
 					for (const auto* base : method->overridden_methods())
 					{
 						overrides.push_back(base->getQualifiedNameAsString());
+						llvm::SmallString<128> baseIdentity;
+						if (base->isExternallyVisible() && !index::generateUSRForDecl(base, baseIdentity))
+						{
+							baseIdentities.push_back(baseIdentity.str().str());
+						}
 					}
+					symbol["base_usrs"] = std::move(baseIdentities);
 					symbol["overrides"] = std::move(overrides);
 				}
 

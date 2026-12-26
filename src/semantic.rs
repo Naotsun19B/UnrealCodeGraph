@@ -184,6 +184,13 @@ mod tests {
             assert_eq!(call["virtual"], is_virtual);
             let target = &report["declarations"][call["target"].as_u64().unwrap() as usize];
             assert_eq!(target["name"], name);
+            if name == "identity" {
+                assert_eq!(target["template_origin"]["line"], 4);
+                assert_eq!(
+                    target["deduced_return"],
+                    if index == 4 { "int" } else { "double" }
+                );
+            }
             assert_eq!(target["location"]["line"], line);
             signatures.push(&target["canonical"]);
         }
