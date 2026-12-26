@@ -49,7 +49,7 @@ fn index_suffixes(connection: &Connection) -> Result<()> {
 }
 
 /// Return a path with stable Windows spelling for SQLite keys and compiler options.
-pub(crate) fn canonical(path: &Path) -> Result<String> {
+pub fn canonical(path: &Path) -> Result<String> {
     let path = fs::canonicalize(path)?;
     let path = path.to_str().context("non UTF-8 path")?;
     Ok(path

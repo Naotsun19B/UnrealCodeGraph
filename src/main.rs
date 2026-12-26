@@ -1,5 +1,6 @@
 //! Local command line and newline-delimited MCP transport.
 
+mod discovery;
 mod inspect;
 mod mcp;
 
@@ -28,6 +29,21 @@ struct Options {
 /// Mutating commands are intentionally unavailable over MCP.
 #[derive(Subcommand)]
 enum Command {
+    /// List projects, plugins, matching engines and direct UBT translation units.
+    Discover {
+        /// Project, plugin, engine, directory or source file.
+        #[arg(default_value = ".")]
+        input: PathBuf,
+
+        /// Override engine discovery.
+        #[arg(long)]
+        engine_root: Option<PathBuf>,
+
+        /// UBT target directory, for example UnrealEditor.
+        #[arg(long)]
+        target: Option<String>,
+    },
+
     /// Refresh a labeled source directory, descriptor or individual file.
     Index {
         /// Persistent name for this exact source root.
@@ -50,12 +66,20 @@ enum Command {
         source: PathBuf,
 
         /// Trusted UBT .cpp.obj.rsp with MSVC switches.
-        #[arg(long, requires = "engine_root")]
+        #[arg(long, requires = "engine_root", conflicts_with = "auto")]
         response: Option<PathBuf>,
 
         /// Engine installation containing Engine/Source.
-        #[arg(long, requires = "response")]
+        #[arg(long)]
         engine_root: Option<PathBuf>,
+
+        /// Discover a unique trusted response file for this exact source.
+        #[arg(long)]
+        auto: bool,
+
+        /// Filter automatic discovery by UBT target.
+        #[arg(long, requires = "auto")]
+        target: Option<String>,
 
         /// Additional ordered Clang flags.
         #[arg(last = true)]
@@ -210,6 +234,11 @@ fn main() -> Result<()> {
     let options = Options::parse();
     let database = &options.db;
     let result = match options.command {
+        Command::Discover {
+            input,
+            engine_root,
+            target,
+        } => discovery::discover(&input, engine_root.as_deref(), target.as_deref())?,
         Command::Index {
             label,
             source,
@@ -220,11 +249,24 @@ fn main() -> Result<()> {
             source,
             response,
             engine_root,
+            auto,
+            target,
             arguments,
         } => {
-            let mut flags = if let Some(response) = response {
+            let mut flags = if auto {
+                let report =
+                    discovery::discover(&source, engine_root.as_deref(), target.as_deref())?;
+                unit::arguments(
+                    &discovery::unique(&report, "responses")?,
+                    &discovery::unique(&report, "engines")?,
+                )?
+            } else if let Some(response) = response {
                 unit::arguments(&response, &engine_root.context("missing engine root")?)?
             } else {
+                anyhow::ensure!(
+                    engine_root.is_none(),
+                    "use --response or --auto with --engine-root"
+                );
                 Vec::new()
             };
             flags.extend(arguments);
