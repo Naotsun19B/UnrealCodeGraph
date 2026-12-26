@@ -67,6 +67,19 @@ members in path order, including cache hits. Omit it for a full pass. A cache hi
 requires a complete unit and matching hashes of recorded inputs. Rebuild after
 changes to the include search environment, especially newly introduced files.
 
+## Check reflected declarations
+
+Use `ucg check-reflection LABEL Type::Function PATH.gen.cpp` with one current
+UFUNCTION declaration and the corresponding generated file under MODULE/UHT.
+The report includes registration, definition, header and link candidate lines.
+Check the module and include path before relying on generated evidence. Regenerate
+with your normal build if artifacts may be stale.
+
+Optional `--blueprint-text PATH` checks UTF-8 exported node text for explicit
+FunctionReference lines naming the same script module, class and member. Binary
+assets, self references, dynamic bindings and runtime targets remain unverified.
+The command reads existing files and does not invoke the editor or UHT.
+
 ## Check Windows DLL imports
 
 Run `ucg check-imports Consumer.dll Provider.dll` on trusted x64 build outputs.

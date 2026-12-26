@@ -1,5 +1,6 @@
 //! Local command line and newline-delimited MCP transport.
 
+mod artifacts;
 mod batch;
 mod discovery;
 mod inspect;
@@ -52,6 +53,22 @@ enum Command {
         /// Attach an already indexed engine.
         #[arg(long)]
         engine: Option<String>,
+    },
+
+    /// Check generated UHT and optional Blueprint text evidence for a reflected function.
+    CheckReflection {
+        /// Source snapshot.
+        label: String,
+
+        /// Qualified class and function.
+        name: String,
+
+        /// Corresponding generated .gen.cpp file.
+        generated: PathBuf,
+
+        /// Optional exported Blueprint node text in UTF-8.
+        #[arg(long)]
+        blueprint_text: Option<PathBuf>,
     },
 
     /// Compare named Windows imports with a trusted DLL without loading it.
@@ -422,6 +439,18 @@ fn main() -> Result<()> {
     };
     let result = match options.command {
         Command::List => maintenance::list(database)?,
+        Command::CheckReflection {
+            label,
+            name,
+            generated,
+            blueprint_text,
+        } => artifacts::check(
+            database,
+            &label,
+            &name,
+            &generated,
+            blueprint_text.as_deref(),
+        )?,
         Command::CheckImports { consumer, provider } => {
             ucg::semantic::check_imports(&consumer, &provider)?
         }
