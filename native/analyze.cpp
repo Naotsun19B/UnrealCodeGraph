@@ -61,9 +61,10 @@ namespace
 	{
 	public:
 		// Constructor.
-		explicit Graph(const ASTContext& context)
+		Graph(const ASTContext& context, const FileID selected)
 			: manager(context.getSourceManager())
 			, language(context.getLangOpts())
+			, selectedFile(selected)
 		{
 		}
 
@@ -74,7 +75,7 @@ namespace
 			if (const auto* function = llvm::dyn_cast_or_null<FunctionDecl>(declaration))
 			{
 				caller = function;
-				if (manager.isWrittenInMainFile(manager.getExpansionLoc(function->getLocation())))
+				if (selected(function->getLocation()))
 				{
 					record(function);
 				}
@@ -89,7 +90,7 @@ namespace
 		bool VisitCallExpr(const CallExpr* call)
 		{
 			const auto position = call->getExprLoc();
-			if (!manager.isWrittenInMainFile(manager.getExpansionLoc(position)))
+			if (!selected(position))
 			{
 				return true;
 			}
@@ -151,6 +152,12 @@ namespace
 		Array transfers;
 
 	private:
+		// A unity wrapper establishes the preprocessor context but does not own the requested calls.
+		bool selected(const SourceLocation position) const
+		{
+			return manager.getFileID(manager.getExpansionLoc(position)) == selectedFile;
+		}
+
 		// Exclude captured parameters of outer functions.
 		const ParmVarDecl* formal(const Expr* expression) const
 		{
@@ -180,7 +187,7 @@ namespace
 		// Record evidence only within the requested translation unit.
 		void transfer(const SourceLocation position, const Expr* expression, llvm::json::Value destination)
 		{
-			if (caller && manager.isWrittenInMainFile(manager.getExpansionLoc(position)))
+			if (caller && selected(position))
 			{
 				transfers.push_back(Object{
 					{"caller", record(caller)},
@@ -250,6 +257,9 @@ namespace
 		// Language settings determine token lengths.
 		const LangOptions& language;
 
+		// Only collect sites expanded inside this source.
+		const FileID selectedFile;
+
 		// Null for global initializers.
 		const FunctionDecl* caller = nullptr;
 
@@ -258,7 +268,12 @@ namespace
 	};
 }
 
-rust::String analyze(const rust::Str path, const rust::Str source, const rust::Slice<const rust::String> arguments)
+rust::String analyze(
+	const rust::Str path,
+	const rust::Str source,
+	const rust::Slice<const rust::String> arguments,
+	const rust::Str focus
+)
 {
 	std::vector<std::string> options;
 	for (const auto& argument : arguments)
@@ -298,8 +313,24 @@ rust::String analyze(const rust::Str path, const rust::Str source, const rust::S
 			);
 		}
 		result["files"] = std::move(files);
-		Graph graph(unit->getASTContext());
-		graph.TraverseDecl(unit->getASTContext().getTranslationUnitDecl());
+		auto selectedFile = manager.getMainFileID();
+		if (!focus.empty())
+		{
+			const auto name = llvm::StringRef(focus.data(), focus.size());
+			const auto entry = manager.getFileManager().getOptionalFileRef(name);
+			selectedFile = entry ? manager.translateFile(*entry) : FileID();
+		}
+
+		Graph graph(unit->getASTContext(), selectedFile);
+		if (selectedFile.isValid())
+		{
+			graph.TraverseDecl(unit->getASTContext().getTranslationUnitDecl());
+		}
+		else
+		{
+			result["status"] = "failed";
+			result["reason"] = "requested source not included in translation unit";
+		}
 		result["declarations"] = std::move(graph.functions);
 		result["calls"] = std::move(graph.calls);
 		result["transfers"] = std::move(graph.transfers);

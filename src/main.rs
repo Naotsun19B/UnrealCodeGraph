@@ -99,7 +99,7 @@ enum Command {
         brief: bool,
     },
 
-    /// List projects, plugins, matching engines and direct UBT translation units.
+    /// List projects, plugins, matching engines and direct or unity build inputs.
     Discover {
         /// Project, plugin, engine, directory or source file.
         #[arg(default_value = ".")]
@@ -112,6 +112,10 @@ enum Command {
         /// UBT target directory, for example UnrealEditor.
         #[arg(long)]
         target: Option<String>,
+
+        /// UBT configuration directory, for example Development.
+        #[arg(long)]
+        build_config: Option<String>,
     },
 
     /// Refresh a labeled source directory, descriptor or individual file.
@@ -136,20 +140,24 @@ enum Command {
         source: PathBuf,
 
         /// Trusted UBT .cpp.obj.rsp with MSVC switches.
-        #[arg(long, requires = "engine_root", conflicts_with = "auto")]
+        #[arg(long)]
         response: Option<PathBuf>,
 
         /// Engine installation containing Engine/Source.
         #[arg(long)]
         engine_root: Option<PathBuf>,
 
-        /// Discover a unique trusted response file for this exact source.
+        /// Discover a trusted direct or unity response, optionally selecting it with --response.
         #[arg(long)]
         auto: bool,
 
         /// Filter automatic discovery by UBT target.
         #[arg(long, requires = "auto")]
         target: Option<String>,
+
+        /// Filter automatic discovery by UBT build configuration.
+        #[arg(long, requires = "auto")]
+        build_config: Option<String>,
 
         /// Additional ordered Clang flags.
         #[arg(last = true)]
@@ -439,7 +447,13 @@ fn main() -> Result<()> {
             input,
             engine_root,
             target,
-        } => discovery::discover(&input, engine_root.as_deref(), target.as_deref())?,
+            build_config,
+        } => discovery::configured(
+            &input,
+            engine_root.as_deref(),
+            target.as_deref(),
+            build_config.as_deref(),
+        )?,
         Command::Index {
             label,
             source,
@@ -452,15 +466,22 @@ fn main() -> Result<()> {
             engine_root,
             auto,
             target,
+            build_config,
             arguments,
         } => {
+            let mut wrapper = None;
             let mut flags = if auto {
-                let report =
-                    discovery::discover(&source, engine_root.as_deref(), target.as_deref())?;
-                unit::automatic_arguments(
-                    &discovery::unique(&report, "responses")?,
-                    &discovery::unique(&report, "engines")?,
-                )?
+                let report = discovery::configured(
+                    &source,
+                    engine_root.as_deref(),
+                    target.as_deref(),
+                    build_config.as_deref(),
+                )?;
+                let selected = discovery::select_response(&report, response.as_deref())?;
+                wrapper = report["unity"][selected.to_str().context("non UTF-8 build path")?]
+                    .as_str()
+                    .map(PathBuf::from);
+                unit::automatic_arguments(&selected, &discovery::unique(&report, "engines")?)?
             } else if let Some(response) = response {
                 unit::arguments(&response, &engine_root.context("missing engine root")?)?
             } else {
@@ -471,7 +492,7 @@ fn main() -> Result<()> {
                 Vec::new()
             };
             flags.extend(arguments);
-            unit::analyze(database, &label, &source, &flags)?
+            unit::analyze_member(database, &label, &source, &flags, wrapper.as_deref())?
         }
         Command::Mcp {
             inspect_only,

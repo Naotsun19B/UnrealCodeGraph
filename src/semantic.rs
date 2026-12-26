@@ -10,12 +10,17 @@ mod bridge {
     // SAFETY: C++ copies the data before destroying the translation unit.
     unsafe extern "C++" {
         include!("analyze.h");
-        fn analyze(path: &str, source: &str, arguments: &[String]) -> String;
+        fn analyze(path: &str, source: &str, arguments: &[String], focus: &str) -> String;
     }
 }
 
 /// Parse one local file with ordered, trusted compiler arguments.
 pub fn analyze(path: &Path, arguments: &[String]) -> Result<Value> {
+    focused(path, arguments, "")
+}
+
+/// Parse the actual build input while limiting emitted sites to one physical member.
+pub(crate) fn focused(path: &Path, arguments: &[String], focus: &str) -> Result<Value> {
     let path = std::path::absolute(path)?;
     let source = std::fs::read_to_string(&path)?;
     let mut options = vec!["-std=c++20".to_owned()];
@@ -32,6 +37,7 @@ pub fn analyze(path: &Path, arguments: &[String]) -> Result<Value> {
         path.to_str().context("invalid source path")?,
         &source,
         &options,
+        focus,
     );
     let mut report: Value = serde_json::from_str(&encoded)?;
     validate(&mut report)?;

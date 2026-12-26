@@ -141,10 +141,15 @@ impl Request {
         label: &str,
         path: &Path,
         options: &[String],
+        wrapper: Option<&str>,
     ) -> Result<Self> {
         let path = canonical(path)?;
-        let config =
-            blake3::hash(&serde_json::to_vec(&(std::env::current_dir()?, options))?).to_string();
+        let directory = std::env::current_dir()?;
+        let fingerprint = match wrapper {
+            Some(primary) => serde_json::to_vec(&(directory, options, primary))?,
+            None => serde_json::to_vec(&(directory, options))?,
+        };
+        let config = blake3::hash(&fingerprint).to_string();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(REQUESTS)?;
         let revisions = revisions(&transaction, label)?;
@@ -233,9 +238,27 @@ fn is_current(report: &Value) -> bool {
 
 /// Run a trusted translation unit. The MCP interface never launches a compiler.
 pub fn analyze(database: &Path, label: &str, path: &Path, options: &[String]) -> Result<Value> {
+    analyze_member(database, label, path, options, None)
+}
+
+/// Cache by member and wrapper while recording every header and sibling read by Clang.
+pub fn analyze_member(
+    database: &Path,
+    label: &str,
+    path: &Path,
+    options: &[String],
+    wrapper: Option<&Path>,
+) -> Result<Value> {
     let mut connection = Connection::open(database)?;
-    let request = Request::begin(&mut connection, label, path, options)?;
-    let mut report = semantic::analyze(Path::new(&request.path), options)?;
+    let wrapper = wrapper.map(canonical).transpose()?;
+    let request = Request::begin(&mut connection, label, path, options, wrapper.as_deref())?;
+    let mut report = if let Some(primary) = wrapper {
+        let mut analysis = semantic::focused(Path::new(&primary), options, &request.path)?;
+        analysis["unity"] = json!(primary);
+        analysis
+    } else {
+        semantic::analyze(Path::new(&request.path), options)?
+    };
     // Return the exact SQLite key even if Windows normalized separators for Clang.
     report["source"] = json!(request.path);
     report["request"] = json!(request.serial);
@@ -326,7 +349,7 @@ mod tests {
         fs::write(&header, "int api();")?;
         crate::index::refresh(&database, "test", directory.path(), None)?;
         let mut connection = Connection::open(&database)?;
-        let old = Request::begin(&mut connection, "test", &path, &[])?;
+        let old = Request::begin(&mut connection, "test", &path, &[], None)?;
         let report = semantic::analyze(&path, &[])?;
         fs::write(&header, "long api();")?;
         let new = analyze(&database, "test", &path, &[])?;

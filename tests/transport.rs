@@ -26,6 +26,94 @@ fn run(database: &Path, arguments: &[&str]) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// Compile the wrapper, collect only the selected member, and invalidate on sibling edits.
+#[test]
+fn unity_keeps_sibling_context_without_importing_sibling_calls() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let database = root.join("index.db");
+    let engine = root.join("Engine");
+    fs::create_dir_all(engine.join("Build"))?;
+    fs::create_dir_all(engine.join("Source"))?;
+    fs::write(engine.join("Build/Build.version"), "{}")?;
+    let project = root.join("Project");
+    let folder = project.join("Intermediate/Build/Win64/Editor");
+    fs::create_dir_all(&folder)?;
+    fs::write(project.join("Demo.uproject"), "{}")?;
+    let selected = project.join("Selected.cpp");
+    let other = project.join("Other.cpp");
+    fs::write(&selected, "int Start(){return Helper();}")?;
+    fs::write(&other, "int Leaf(){return 1;} int Helper(){return Leaf();}")?;
+    for config in ["Debug", "Development"] {
+        let build = folder.join(config);
+        fs::create_dir_all(&build)?;
+        let wrapper = build.join("Module.Demo.cpp");
+        let files = [&other, &selected].map(|file| file.to_string_lossy().replace('\\', "/"));
+        fs::write(
+            &wrapper,
+            format!("#include \"{}\"\n#include \"{}\"\n", files[0], files[1]),
+        )?;
+        fs::write(
+            build.join("Module.Demo.cpp.obj.rsp"),
+            format!("\"{}\"", wrapper.display()),
+        )?;
+    }
+    let path = selected.to_str().unwrap();
+    run(&database, &["index", "sample", path])?;
+    let args = [
+        "analyze",
+        "sample",
+        path,
+        "--auto",
+        "--target",
+        "Editor",
+        "--engine-root",
+        root.to_str().unwrap(),
+    ];
+    assert!(!command(&database).args(args).output()?.status.success());
+    let analyze = || {
+        run(
+            &database,
+            &[args.as_slice(), &["--build-config", "Development"]].concat(),
+        )
+    };
+    let result = analyze()?;
+    assert_eq!(result["status"], "complete", "{result}");
+    assert!(
+        result["unity"]
+            .as_str()
+            .unwrap()
+            .ends_with("Module.Demo.cpp")
+    );
+    assert_eq!(result["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(result["calls"][0]["location"]["line"], 1);
+    assert!(
+        result["calls"][0]["location"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("Selected.cpp")
+    );
+    fs::write(&other, "int Helper(){return 1;}")?;
+    assert_eq!(
+        run(
+            &database,
+            &[
+                "unit",
+                "sample",
+                path,
+                result["configuration"].as_str().unwrap()
+            ]
+        )?["status"],
+        "stale"
+    );
+    fs::write(
+        result["unity"].as_str().unwrap(),
+        format!("#if 0\n#include \"{}\"\n#endif\n", path.replace('\\', "/")),
+    )?;
+    assert_eq!(analyze()?["status"], "failed");
+    Ok(())
+}
+
 /// Exercise the lifecycle from a descriptor without client configuration side effects.
 #[test]
 fn updates_projects_and_protects_shared_roots() -> Result<()> {

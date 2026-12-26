@@ -1,6 +1,6 @@
 //! Read installed descriptors and generated build inputs without running UBT.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,8 +31,63 @@ fn compatible(root: &Path, association: &str) -> bool {
             || association == format!("{}.{}", build["MajorVersion"], build["MinorVersion"]))
 }
 
+/// Resolve direct build inputs and UBT's generated include-only wrappers.
+fn build_input(path: &Path, engines: &BTreeSet<String>) -> Option<String> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else if engines.len() == 1 {
+        Path::new(engines.first()?).join("Engine/Source").join(path)
+    } else {
+        return None;
+    };
+    // Obsolete response files may point to a build tree that no longer exists.
+    canonical(&absolute).ok()
+}
+
+/// Only literal source includes are eligible. Clang verifies actual inclusion later.
+fn contains_member(wrapper: &Path, member: &Path, engines: &BTreeSet<String>) -> Result<bool> {
+    let text = fs::read_to_string(wrapper)?;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let Some(include) = line
+            .trim()
+            .strip_prefix("#include")
+            .and_then(|rest| rest.trim().strip_prefix('"'))
+            .and_then(|rest| rest.strip_suffix('"'))
+        else {
+            continue;
+        };
+        let path = Path::new(include);
+        if path.file_name() != member.file_name() {
+            continue;
+        }
+        let local = wrapper
+            .parent()
+            .context("missing wrapper directory")?
+            .join(path);
+        let resolved = if local.is_file() {
+            Some(canonical(&local)?)
+        } else {
+            build_input(path, engines)
+        };
+        if resolved.as_deref() == member.to_str() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Collect project, plugin, installation and response candidates in stable order.
 pub(super) fn discover(input: &Path, engine: Option<&Path>, target: Option<&str>) -> Result<Value> {
+    configured(input, engine, target, None)
+}
+
+/// Narrow the build configuration before matching direct and unity inputs.
+pub(super) fn configured(
+    input: &Path,
+    engine: Option<&Path>,
+    target: Option<&str>,
+    build_config: Option<&str>,
+) -> Result<Value> {
     let source = PathBuf::from(canonical(input)?);
     let base = if source.is_dir() {
         source.as_path()
@@ -142,7 +197,11 @@ pub(super) fn discover(input: &Path, engine: Option<&Path>, target: Option<&str>
         .map(|path| canonical(path))
         .collect::<Result<_>>()?;
     let mut responses = BTreeSet::new();
+    let mut unity = BTreeMap::new();
     if source.is_file()
+        && source
+            .extension()
+            .is_some_and(|extension| matches!(extension.to_str(), Some("cpp" | "cc" | "cxx")))
         && let Some(filename) = source.file_name().and_then(|name| name.to_str())
     {
         let expected = format!("{filename}.obj.rsp");
@@ -153,9 +212,12 @@ pub(super) fn discover(input: &Path, engine: Option<&Path>, target: Option<&str>
             }
             for entry in WalkDir::new(&folder) {
                 let entry = entry?;
+                let name = entry.file_name().to_string_lossy();
+                let is_unity = name.starts_with("Module.") && name.ends_with(".cpp.obj.rsp");
                 if !entry.file_type().is_file()
-                    || entry.file_name() != expected.as_str()
+                    || (name != expected && !is_unity)
                     || !matches_target(entry.path().strip_prefix(&folder)?, target)
+                    || !matches_target(entry.path().strip_prefix(&folder)?, build_config)
                 {
                     continue;
                 }
@@ -167,27 +229,43 @@ pub(super) fn discover(input: &Path, engine: Option<&Path>, target: Option<&str>
                     .unwrap_or_default()
                     .trim()
                     .trim_matches('"');
-                let matches = if Path::new(input).is_absolute() {
-                    canonical(Path::new(input)).ok().as_deref() == source.to_str()
-                } else {
-                    engines.len() == 1
-                        && engines.iter().any(|engine| {
-                            canonical(&Path::new(engine).join("Engine/Source").join(input))
-                                .ok()
-                                .as_deref()
-                                == source.to_str()
-                        })
+                let Some(primary) = build_input(Path::new(input), &engines) else {
+                    continue;
                 };
-                if matches {
+                if Path::new(&primary) == source && name == expected {
                     responses.insert(canonical(entry.path())?);
+                } else if is_unity
+                    && Path::new(&primary)
+                        .file_name()
+                        .is_some_and(|file| file == name.trim_end_matches(".obj.rsp"))
+                    && contains_member(Path::new(&primary), &source, &engines)?
+                {
+                    let response = canonical(entry.path())?;
+                    responses.insert(response.clone());
+                    unity.insert(response, primary);
                 }
             }
         }
     }
     Ok(
         json!({"projects":projects,"plugins":plugins,"association":association,
-        "engines":engines,"responses":responses}),
+        "engines":engines,"responses":responses,"unity":unity}),
     )
+}
+
+/// An explicit selection must still be one of the verified build inputs.
+pub(super) fn select_response(report: &Value, requested: Option<&Path>) -> Result<PathBuf> {
+    let Some(path) = requested else {
+        return unique(report, "responses");
+    };
+    let choice = canonical(path)?;
+    ensure!(
+        report["responses"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == &choice)),
+        "response does not match the requested source or build"
+    );
+    Ok(PathBuf::from(choice))
 }
 
 /// Stop before compilation when several configurations or versions match.
@@ -232,6 +310,12 @@ mod tests {
         let all = discover(&source, Some(root), None)?;
         assert_eq!(all["responses"].as_array().unwrap().len(), 2);
         assert!(unique(&all, "responses").is_err());
+        let selected = root.join("Intermediate/Build/Game/Example.cpp.obj.rsp");
+        assert_eq!(
+            select_response(&all, Some(&selected))?,
+            PathBuf::from(canonical(&selected)?)
+        );
+        assert!(select_response(&all, Some(&source)).is_err());
         let editor = discover(&source, Some(root), Some("Editor"))?;
         assert!(unique(&editor, "responses")?.ends_with("Editor/Example.cpp.obj.rsp"));
         Ok(())
