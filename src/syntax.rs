@@ -120,7 +120,25 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
     macros
 }
 
-/// The parser and per-file evidence are reused between recursive visits.
+/// Keep pending siblings off the thread stack, including for very deep expression chains.
+struct Visit<'tree> {
+    /// Named node awaiting extraction.
+    node: Node<'tree>,
+
+    /// Qualified lexical owner.
+    owner: String,
+
+    /// Conditional branches enclosing the node.
+    conditions: Vec<String>,
+
+    /// Effective access at this position.
+    access: String,
+
+    /// True when a surrounding scope or access marker is uncertain.
+    has_context_error: bool,
+}
+
+/// The parser and per-file evidence are reused between visits.
 struct Extractor<'a> {
     /// Original UTF-8 bytes before masking.
     source: &'a str,
@@ -158,15 +176,31 @@ impl Extractor<'_> {
         result
     }
 
+    /// Visit depth first, preserving declaration order and the context of each sibling.
+    fn walk(&mut self, root: Node) {
+        let mut pending = vec![Visit {
+            node: root,
+            owner: String::new(),
+            conditions: Vec::new(),
+            access: String::new(),
+            has_context_error: false,
+        }];
+        while let Some(visit) = pending.pop() {
+            let first_child = pending.len();
+            self.visit(visit, &mut pending);
+            pending[first_child..].reverse();
+        }
+    }
+
     /// Follow declarator wrappers for pointer and reference returns.
-    fn visit(
-        &mut self,
-        node: Node,
-        owner: &str,
-        conditions: &[String],
-        access: &str,
-        has_context_error: bool,
-    ) {
+    fn visit<'tree>(&mut self, visit: Visit<'tree>, pending: &mut Vec<Visit<'tree>>) {
+        let Visit {
+            node,
+            owner,
+            conditions,
+            access,
+            has_context_error,
+        } = visit;
         let original = self.source;
         let text = |part: Node| &original[part.byte_range()];
         let qualified = |name: &str| {
@@ -252,7 +286,13 @@ impl Extractor<'_> {
                             child.kind(),
                             "field_initializer_list" | "compound_statement"
                         ) {
-                            self.visit(child, owner, conditions, access, has_context_error);
+                            pending.push(Visit {
+                                node: child,
+                                owner: owner.clone(),
+                                conditions: conditions.clone(),
+                                access: access.clone(),
+                                has_context_error,
+                            });
                         }
                     }
                     return;
@@ -336,15 +376,21 @@ impl Extractor<'_> {
             }
             if child.kind() == "access_specifier" {
                 visibility = text(child).trim_end_matches(':').into();
-            } else if child.kind() == "preproc_else" || child.kind() == "preproc_elif" {
-                let mut branch = guard.clone();
-                if let Some(predicate) = branch.last_mut() {
-                    *predicate = format!("not ({predicate})");
-                }
-                self.visit(child, &scope, &branch, &visibility, is_uncertain);
-            } else {
-                self.visit(child, &scope, &guard, &visibility, is_uncertain);
+                continue;
             }
+            let mut branch = guard.clone();
+            if matches!(child.kind(), "preproc_else" | "preproc_elif")
+                && let Some(predicate) = branch.last_mut()
+            {
+                *predicate = format!("not ({predicate})");
+            }
+            pending.push(Visit {
+                node: child,
+                owner: scope.clone(),
+                conditions: branch,
+                access: visibility.clone(),
+                has_context_error: is_uncertain,
+            });
         }
     }
 }
@@ -391,7 +437,7 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
         has_errors: tree.root_node().has_error(),
         facts: Vec::new(),
     };
-    extractor.visit(tree.root_node(), "", &[], "", false);
+    extractor.walk(tree.root_node());
     Ok((extractor.facts, tree.root_node().has_error()))
 }
 
@@ -422,6 +468,18 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long left-associated expression must retain both ends without overflowing the stack.
+    #[test]
+    fn walks_deep_expression_chains_in_source_order() -> Result<()> {
+        let source = format!("int run(){{return first()+{}last();}}", "1+".repeat(2400));
+        let (facts, has_errors) = extract(&mut parser()?, &source)?;
+        assert!(!has_errors);
+        assert_eq!(facts[1]["name"], "first");
+        assert_eq!(facts[2]["name"], "last");
+        assert_eq!(facts[2]["caller"], "run");
+        Ok(())
+    }
 
     /// Generated scopes must not introduce placeholder functions or erase physical evidence.
     #[test]
