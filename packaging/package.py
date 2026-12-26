@@ -67,11 +67,12 @@ def verify(path: Path, version: str) -> None:
         root = Path(temp)
         archive.extractall(root)
         binary = root / "bin/ucg.exe"
-        data = binary.read_bytes().lower()
-        for directory in (Path.home(), ROOT, Path(os.environ["LLVM_ROOT"]).resolve()):
-            for prefix in (str(directory), directory.as_posix()):
-                if any(prefix.lower().encode(encoding) in data for encoding in ("utf8", "utf-16le")):
-                    raise ValueError("Local path in binary")
+        for executable in (binary, binary.with_name("ucg-desktop.exe")):
+            data = executable.read_bytes().lower()
+            for directory in (Path.home(), ROOT, Path(os.environ["LLVM_ROOT"]).resolve()):
+                for prefix in (str(directory), directory.as_posix()):
+                    if any(prefix.lower().encode(encoding) in data for encoding in ("utf8", "utf-16le")):
+                        raise ValueError(f"Local path in {executable.name}")
         environment = {"SystemRoot": os.environ["SystemRoot"],
                        "PATH": str(Path(os.environ["SystemRoot"]) / "System32"),
                        "TEMP": temp, "TMP": temp}
@@ -112,6 +113,7 @@ def main(destination: Path) -> None:
             for name in ("LICENSE", "README.md", "REFERENCE.md", "THIRD_PARTY_NOTICES.txt"):
                 archive.write(ROOT / name, name)
             archive.write(binary, "bin/ucg.exe")
+            archive.write(binary.with_name("ucg-desktop.exe"), "bin/ucg-desktop.exe")
             for header in sorted(headers.rglob("*")):
                 if header.is_file():
                     if header.is_symlink() or header.suffix not in ("", ".h", ".modulemap", ".tcc", ".inc"):

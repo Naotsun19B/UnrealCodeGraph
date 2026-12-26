@@ -7,6 +7,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+default-run = "ucg"
+
+[[bin]]
+name = "ucg-desktop"
+path = "desktop/main.rs"
 
 [dependencies]
 anyhow = "1"
@@ -21,6 +26,16 @@ sha2 = "0.10"
 tree-sitter = "0.25"
 tree-sitter-cpp = "0.23"
 walkdir = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 cxx-build = "=1.0.206"

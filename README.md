@@ -4,6 +4,25 @@ UnrealCodeGraph (ucg) indexes Unreal Engine C++ on Windows x64. Ask where a meth
 is declared, compare two engine installations, or give an MCP client read-only access
 to a local index. Results include source locations and indicate when to check the source.
 
+## Desktop browser
+
+Extract the ZIP and double-click `bin/ucg-desktop.exe`. The Windows desktop UI
+currently uses Japanese labels. It shares the same SQLite format as the CLI.
+
+1. Choose **DB を開く** to open an existing trusted database. For a new workspace,
+   use **参照…** to select a project, plugin or C++ file, or paste a folder path.
+2. Set a unique label and choose **追加**. The default workspace is
+   `%USERPROFILE%\.unrealcodegraph\workspace.db`. Choose **中止** to cancel indexing.
+3. Select a label, enter a symbol or qualified suffix and press Enter.
+   Choose **宣言** for declarations, **呼び出し** for spelling-only call sites,
+   **関連箇所** for related evidence or **比較** with a second label for differences.
+4. Select a result for a numbered source excerpt. **パスをコピー** copies its path.
+   After edits use **索引を更新**. Changed files are never shown as current evidence.
+
+To open a CLI workspace directly, run `ucg-desktop.exe --db C:\Work\game.db`.
+The browser searches up to eight candidates per label. Use a more specific
+qualified name to narrow the search. Compiler analysis stays on the CLI.
+
 ## Try it locally
 
 Extract the entire Windows ZIP. Keep `bin` and `lib` together. The syntax index works
