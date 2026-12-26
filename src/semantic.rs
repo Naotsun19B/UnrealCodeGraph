@@ -10,8 +10,49 @@ mod bridge {
     // SAFETY: C++ copies the data before destroying the translation unit.
     unsafe extern "C++" {
         include!("analyze.h");
+        #[cxx_name = "checkImports"]
+        fn check_imports(consumer: &[u8], provider: &[u8], module: &str) -> Result<String>;
         fn analyze(path: &str, source: &str, arguments: &[String], focus: &str) -> String;
     }
+}
+
+/// Compare a trusted consumer's named imports to the selected PE provider.
+pub fn check_imports(consumer: &Path, provider: &Path) -> Result<Value> {
+    let module = provider
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing DLL name")?;
+    let client_bytes = std::fs::read(consumer)?;
+    let library_bytes = std::fs::read(provider)?;
+    ensure!(
+        client_bytes.starts_with(b"MZ") && library_bytes.starts_with(b"MZ"),
+        "expected Windows binary inputs"
+    );
+    let mut report: Value = serde_json::from_str(&bridge::check_imports(
+        &client_bytes,
+        &library_bytes,
+        module,
+    )?)?;
+    report["module"] = json!(module);
+    report["abi"] = json!("unverified");
+    report["status"] = json!(if report["named_imports"] == 0 && report["ordinals"] == 0 {
+        "no_direct_import"
+    } else if report["same_machine"] != true
+        || report["missing"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    {
+        "mismatch"
+    } else if report["ordinals"] != 0
+        || report["forwarded"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    {
+        "partial"
+    } else {
+        "named_imports_present"
+    });
+    Ok(report)
 }
 
 /// Parse one local file with ordered, trusted compiler arguments.
@@ -139,6 +180,23 @@ fn validate(report: &mut Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The test runner itself imports Windows APIs. Do not claim full ABI equivalence.
+    #[test]
+    fn checks_static_image_imports_and_rejects_non_pe_files() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sample.dll");
+        let executable = std::env::current_exe()?;
+        std::fs::write(&path, "plain text")?;
+        assert!(check_imports(&executable, &path).is_err());
+        let kernel = Path::new(&std::env::var_os("SystemRoot").context("Windows root")?)
+            .join("System32/kernel32.dll");
+        let report = check_imports(&executable, &kernel)?;
+        assert!(report["named_imports"].as_u64().unwrap() > 0);
+        assert_eq!(report["missing"], json!([]));
+        assert_eq!(report["abi"], "unverified");
+        Ok(())
+    }
 
     /// Qualified and final calls cannot dispatch to other overrides.
     #[test]

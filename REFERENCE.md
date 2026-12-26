@@ -67,6 +67,15 @@ members in path order, including cache hits. Omit it for a full pass. A cache hi
 requires a complete unit and matching hashes of recorded inputs. Rebuild after
 changes to the include search environment, especially newly introduced files.
 
+## Check Windows DLL imports
+
+Run `ucg check-imports Consumer.dll Provider.dll` on trusted x64 build outputs.
+Keep the original provider filename. This compares named imports, including
+delay imports, with its export table without executing either image. Inspect
+`missing`, `same_machine`, `forwarded` and `ordinals`. A missing direct dependency
+is reported separately. Forwarded exports and ordinal-only references remain
+unverified. Matching names cannot establish ABI, runtime loading or link success.
+
 ## MCP over stdio
 
 `mcp-config` prints client settings. `mcp` serves newline-delimited JSON-RPC

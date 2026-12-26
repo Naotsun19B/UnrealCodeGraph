@@ -54,6 +54,15 @@ enum Command {
         engine: Option<String>,
     },
 
+    /// Compare named Windows imports with a trusted DLL without loading it.
+    CheckImports {
+        /// Built DLL or EXE which references the provider.
+        consumer: PathBuf,
+
+        /// Candidate DLL with its original filename.
+        provider: PathBuf,
+    },
+
     /// Report stored roots, shared indexes and disk usage.
     List,
 
@@ -413,6 +422,9 @@ fn main() -> Result<()> {
     };
     let result = match options.command {
         Command::List => maintenance::list(database)?,
+        Command::CheckImports { consumer, provider } => {
+            ucg::semantic::check_imports(&consumer, &provider)?
+        }
         Command::Remove { label, confirm } => {
             anyhow::ensure!(confirm, "confirmation required");
             maintenance::remove(database, &label)?

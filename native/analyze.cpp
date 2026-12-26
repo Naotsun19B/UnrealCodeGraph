@@ -10,6 +10,9 @@
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/SHA256.h>
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/Object/COFF.h>
+#include <set>
+#include <stdexcept>
 
 namespace
 {
@@ -364,6 +367,121 @@ namespace
 		// Local identity never crosses translation units.
 		llvm::DenseMap<const FunctionDecl*, unsigned> identifiers;
 	};
+}
+
+// Compare loader names exactly. Ordinals and forwarded symbols require separate verification.
+rust::String checkImports(
+	const rust::Slice<const uint8_t> consumer,
+	const rust::Slice<const uint8_t> provider,
+	const rust::Str module
+)
+{
+	using namespace llvm::json;
+	const auto parse = [](const rust::Slice<const uint8_t> bytes)
+	{
+		const llvm::StringRef data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+		return llvm::object::COFFObjectFile::create(llvm::MemoryBufferRef(data, "image"));
+	};
+	auto importing = parse(consumer);
+	if (!importing)
+	{
+		throw std::runtime_error(llvm::toString(importing.takeError()));
+	}
+
+	auto exporting = parse(provider);
+	if (!exporting)
+	{
+		throw std::runtime_error(llvm::toString(exporting.takeError()));
+	}
+
+	if (!(*importing)->getPE32PlusHeader() || !(*exporting)->getPE32PlusHeader())
+	{
+		throw std::runtime_error("Expected two PE32+ images");
+	}
+
+	const auto check = [](llvm::Error error)
+	{
+		if (error)
+		{
+			throw std::runtime_error(llvm::toString(std::move(error)));
+		}
+	};
+	std::set<std::string> required;
+	unsigned ordinals = 0;
+	const auto collect = [&](const auto& entries)
+	{
+		for (const auto& entry : entries)
+		{
+			llvm::StringRef library;
+			check(entry.getName(library));
+			if (!library.equals_insensitive(llvm::StringRef(module.data(), module.size())))
+			{
+				continue;
+			}
+
+			for (const auto& symbol : entry.imported_symbols())
+			{
+				bool byOrdinal = false;
+				check(symbol.isOrdinal(byOrdinal));
+				if (byOrdinal)
+				{
+					++ordinals;
+					continue;
+				}
+				llvm::StringRef name;
+				check(symbol.getSymbolName(name));
+				required.insert(name.str());
+			}
+		}
+	};
+	collect((*importing)->import_directories());
+	collect((*importing)->delay_import_directories());
+	const auto count = required.size();
+	Array forwarded;
+	for (const auto& entry : (*exporting)->export_directories())
+	{
+		if (required.empty())
+		{
+			break;
+		}
+
+		uint32_t address = 0;
+		check(entry.getExportRVA(address));
+		if (address == 0)
+		{
+			continue;
+		}
+
+		llvm::StringRef name;
+		check(entry.getSymbolName(name));
+		if (required.erase(name.str()) != 0)
+		{
+			bool redirected = false;
+			check(entry.isForwarder(redirected));
+			if (redirected)
+			{
+				forwarded.push_back(name.str());
+			}
+		}
+	}
+
+	Array missing;
+	for (const auto& name : required)
+	{
+		missing.push_back(name);
+	}
+
+	Object report{
+		{"same_machine", (*importing)->getMachine() == (*exporting)->getMachine()},
+		{"named_imports", count},
+		{"ordinals", ordinals},
+		{"missing", std::move(missing)},
+		{"forwarded", std::move(forwarded)}
+	};
+	std::string output;
+	llvm::raw_string_ostream stream(output);
+	stream << Value(std::move(report));
+	return rust::String(output);
 }
 
 rust::String analyze(
