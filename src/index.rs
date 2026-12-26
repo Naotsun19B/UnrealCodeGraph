@@ -379,6 +379,12 @@ pub enum Scope {
 
     /// Syntactic call sites, with no claim of type resolution.
     Calls,
+
+    /// Bounded graph sample without a global path sort over common member names.
+    GraphCalls,
+
+    /// Bound interactive declaration searches before fetching unrelated source files.
+    GraphDeclarations,
 }
 
 /// Read one scope within the caller's consistent snapshot.
@@ -474,14 +480,19 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
             filters.push_str(" AND facts.kind IN ('derived','registration','event','type','field','function','dependency')");
             format!(" LIMIT {}", MATCH_LIMIT + 1)
         }
-        Scope::Declarations | Scope::Calls => {
-            filters.push_str(if scope == Scope::Calls {
+        Scope::Declarations | Scope::Calls | Scope::GraphCalls | Scope::GraphDeclarations => {
+            filters.push_str(if matches!(scope, Scope::Calls | Scope::GraphCalls) {
                 " AND facts.kind='call'"
             } else {
                 " AND facts.kind IN ('type','field','function','macro_member','macro_type')"
             });
             format!(" LIMIT {}", MATCH_LIMIT + 1)
         }
+    };
+    let order = if matches!(scope, Scope::GraphCalls | Scope::GraphDeclarations) {
+        ""
+    } else {
+        "ORDER BY files.label,files.path,facts.rowid"
     };
     format!(
         "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label,
@@ -490,7 +501,7 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
          AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
            OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
              OR substr(facts.name,-length(?3)-2)='->'||?3)))
-         ORDER BY files.label,files.path,facts.rowid{limit}"
+         {order}{limit}"
     )
 }
 

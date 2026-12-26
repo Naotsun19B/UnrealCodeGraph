@@ -75,7 +75,7 @@ function reset() {
     byId("refresh").disabled = !root;
     other.replaceChildren(...roots.filter(item => item !== root).map(item => new Option(item.label)));
     byId("intro").textContent = root ? "シンボルからコードを辿る" : "索引を追加して始めましょう";
-    byId("tip").textContent = root ? "宣言を検索すると、呼び出し元と呼び出し先の候補を表示します。" : "プロジェクトやフォルダーを追加するか、既存の DB を開いてください。";
+    byId("tip").textContent = root ? "関数の宣言を検索すると、呼び出し元と呼び出し先の候補を表示します。" : "プロジェクトやフォルダーを追加するか、既存の DB を開いてください。";
     byId("samples").replaceChildren(...(root ? ["BeginPlay","Tick","SButton::FArguments::Text"].map(name =>
         button(name, () => jump(name))) : [button("＋ 索引を追加", () => byId("add").click(), "primary")]));
 }
@@ -124,18 +124,30 @@ async function search() {
     if (data.graph) graph(data.graph);
     await preview(data.count ? 0 : data.graph?.incoming[0]);
 }
-function graph(data) {
-    byId("warning").textContent = "構文上の候補 · 同名を含む" + (data.limited ? " · 一部のみ表示" : "");
+function graph(data, page = 0) {
+    const size = 3;
+    const pages = Math.ceil(Math.max(data.incoming.length, data.outgoing.length) / size);
+    byId("pager").hidden = pages < 2;
+    byId("page").textContent = (page + 1) + " / " + pages;
+    byId("prev").disabled = page === 0;
+    byId("next").disabled = page + 1 >= pages;
+    byId("prev").onclick = () => graph(data, page - 1);
+    byId("next").onclick = () => graph(data, page + 1);
+    byId("graph").scrollTop = 0;
+    byId("warning").textContent = "構文上の候補 · 同名を含む" + (data.limited || found.status.includes("先頭") ? " · 一部のみ表示" : "");
     for (const [key, title] of [["incoming","呼び出し元"],["focus","検索対象"],["outgoing","呼び出し先"]]) {
-        const ids = key === "focus" ? [found.count ? 0 : undefined] : data[key];
+        const ids = key === "focus" ? [found.rows.findIndex(row => row.kind === "function")]
+            : data[key].slice(page * size, (page + 1) * size);
         const container = byId(key);
         container.replaceChildren();
-        if (!ids.length) container.append(el("small", title + "の候補なし"));
+        if (!ids.length) container.append(el("small", title + (data[key].length ? "は前のページにあります" : "の候補なし")));
         for (const id of ids) {
             const row = found.rows[id];
-            const name = key === "focus" ? query.value.trim() : key === "incoming" ? row.caller : row.name;
+            const name = key === "focus" ? data.name : key === "incoming" ? row.caller : row.name;
             const node = el("div",null,"node");
-            const view = button(name, () => preview(id), "name plain");
+            const view = button("", () => preview(id), "name plain");
+            view.append(el("span", name, "symbol"));
+            view.classList.toggle("active", selected === id);
             view.title = name;
             view.disabled = !row;
             if (row) view.dataset.id = id;
@@ -299,4 +311,5 @@ document.onkeydown = event => {
     }
 };
 choose(mode);
+byId("intro").textContent = "索引を読み込んでいます…";
 api("init").then(data => {show(data);heartbeat();});

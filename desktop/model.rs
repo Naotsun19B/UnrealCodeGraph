@@ -78,7 +78,12 @@ pub(super) fn run(
             } else {
                 &name
             };
-            let lookup = index::lookup_scope(&snapshot, &label, symbol, scope)?;
+            let interactive = match scope {
+                Scope::Calls => Scope::GraphCalls,
+                Scope::Declarations => Scope::GraphDeclarations,
+                other => other,
+            };
+            let lookup = index::lookup_scope(&snapshot, &label, symbol, interactive)?;
             let mut status = match lookup["status"].as_str() {
                 Some("truncated") => "先頭 8 件を表示中。修飾名で絞り込めます",
                 Some("stale") => "変更されたファイルがあります。索引を更新してください",

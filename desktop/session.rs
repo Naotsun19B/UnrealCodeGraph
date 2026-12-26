@@ -244,11 +244,12 @@ impl Session {
                     bail!("missing results")
                 };
                 let count = rows.len();
-                let graph = if mode == "declarations" {
-                    connections(&self.database, label, name, &mut rows)?
-                } else {
-                    Value::Null
-                };
+                let graph =
+                    if mode == "declarations" && rows.iter().any(|row| row["kind"] == "function") {
+                        connections(&self.database, label, name, &mut rows)?
+                    } else {
+                        Value::Null
+                    };
                 self.generation += 1;
                 self.facts = rows;
                 let history =
@@ -286,7 +287,7 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
     let connection = index::reader(database)?;
     let snapshot = connection.unchecked_transaction()?;
     let symbol = name.rsplit("::").next().unwrap_or(name);
-    let lookup = index::lookup_scope(&snapshot, label, symbol, Scope::Calls)?;
+    let lookup = index::lookup_scope(&snapshot, label, symbol, Scope::GraphCalls)?;
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
     let mut limited = lookup["status"] == "truncated";
@@ -333,7 +334,7 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
             rows.push(fact);
         }
     }
-    Ok(json!({"incoming":incoming,"outgoing":outgoing,"limited":limited}))
+    Ok(json!({"name":name,"incoming":incoming,"outgoing":outgoing,"limited":limited}))
 }
 
 /// Locate only known installations. Never run a program specified by the page or the index.
@@ -446,7 +447,7 @@ mod tests {
         let source = directory.join("Graph.cpp");
         std::fs::write(
             &source,
-            "void Leaf(){}\nvoid Middle(){Leaf();}\nvoid Start(){Middle();}",
+            "struct Widget{int Text;};\nvoid Leaf(){}\nvoid Middle(){Leaf();}\nvoid Start(){Middle();}",
         )?;
         let database = directory.join("graph.db");
         let mut session = Session::new(database.clone(), directory.into());
@@ -466,6 +467,11 @@ mod tests {
         assert_eq!(next.history()?.len(), 1);
         next.handle(&json!({"op":"clear"}))?;
         assert!(next.history()?.is_empty());
+        let field = next.handle(
+            &json!({"op":"search","name":"Widget::Text","label":"demo","mode":"declarations"}),
+        )?;
+        assert_eq!(field["count"], 1);
+        assert!(field["graph"].is_null());
         assert_eq!(
             editor_url("code", "C:/My #/A.cpp", 9)?,
             "vscode://file/C:/My%20%23/A.cpp:9"

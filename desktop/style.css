@@ -42,7 +42,10 @@ nav{margin:14px 0;flex-wrap:wrap}#modes{display:flex;gap:5px}
 #edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .node{display:flex;align-items:center;gap:8px;text-align:left;min-width:0;padding:10px;background:#1e222f;border:1px solid #404759;border-radius:10px;box-shadow:0 5px 14px #080a1030}
 .node:hover{border-color:var(--accent)}
-.node .name{flex:1;font:14px var(--mono)}
+.node .name{flex:1;font:14px var(--mono);white-space:normal;overflow-wrap:anywhere;text-align:left}
+.node .symbol{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#pager{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--hint);font:13px var(--mono)}
+#pager button{padding:0 10px;font-size:19px}#pager:not([hidden])+#fold{margin-left:0}
 .node em{font-style:normal;color:var(--mint);font-size:17px}
 #focus .node{background:#312c51;border-color:#aa99fc;box-shadow:0 0 32px #927aff24}
 #focus .node small{color:#c5baff}
