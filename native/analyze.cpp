@@ -4,6 +4,8 @@
 #include <clang/AST/Attr.h>
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/ASTUnit.h>
+#include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/FrontendActions.h>
 #include <clang/Index/USRGeneration.h>
 #include <clang/Lex/Lexer.h>
 #include <clang/Tooling/Tooling.h>
@@ -76,6 +78,12 @@ namespace
 		// Restore the enclosing function after traversing nested declarations.
 		bool TraverseDecl(Decl* declaration)
 		{
+			// Prefix declarations cannot own sites in the current translation unit.
+			if (declaration && declaration->isFromASTFile())
+			{
+				return true;
+			}
+
 			const auto previous = caller;
 			if (const auto* function = llvm::dyn_cast_or_null<FunctionDecl>(declaration))
 			{
@@ -477,6 +485,91 @@ namespace
 		// Local identity never crosses translation units.
 		llvm::DenseMap<const FunctionDecl*, unsigned> identifiers;
 	};
+
+	// Hash input buffers while their compiler instance is still alive.
+	Array inputFiles(const SourceManager& manager)
+	{
+		Array files;
+		// Translating file IDs can deserialize more entries and invalidate FileInfos iterators.
+		// Local source buffers exclude imported entries already hashed by the prefix producer.
+		llvm::SmallPtrSet<const SrcMgr::ContentCache*, 32> seen;
+		for (unsigned index = 1; index < manager.local_sloc_entry_size(); ++index)
+		{
+			const auto& entry = manager.getLocalSLocEntry(index);
+			if (!entry.isFile())
+			{
+				continue;
+			}
+
+			const auto& cache = entry.getFile().getContentCache();
+			if (!cache.OrigEntry || !seen.insert(&cache).second)
+			{
+				continue;
+			}
+
+			const auto buffer = manager.getBufferData(manager.getFileID(SourceLocation::getFromRawEncoding(entry.getOffset())));
+			const auto path = cache.OrigEntry->getName().str();
+			const auto digest = llvm::SHA256::hash(llvm::arrayRefFromStringRef(buffer));
+			files.push_back(
+				Object{{"path", path}, {"size", buffer.size()}, {"sha256", llvm::toHex(digest)}}
+			);
+		}
+		return files;
+	}
+
+	/**
+	 * Capture transitive prefix dependencies before releasing the preprocessor.
+	 */
+	class PrefixAction final : public GeneratePCHAction
+	{
+	public:
+		// Constructor.
+		explicit PrefixAction(Array& output)
+			: files(output)
+		{
+		}
+
+		// GeneratePCHAction interface.
+		void EndSourceFileAction() override
+		{
+			files = inputFiles(getCompilerInstance().getSourceManager());
+			GeneratePCHAction::EndSourceFileAction();
+		}
+		// End of GeneratePCHAction interface.
+
+	private:
+		// Owned by the synchronous caller.
+		Array& files;
+	};
+}
+
+rust::String precompile(
+	const rust::Str header,
+	const rust::Str output,
+	const rust::Slice<const rust::String> arguments
+)
+{
+	std::vector<std::string> options{"clang-tool"};
+	for (const auto& argument : arguments)
+	{
+		options.emplace_back(argument.data(), argument.size());
+	}
+	options.emplace_back("-x");
+	options.emplace_back("c++-header");
+	options.emplace_back("-o");
+	options.emplace_back(output.data(), output.size());
+	options.emplace_back(header.data(), header.size());
+	Array files;
+	Diagnostics diagnostics;
+	auto manager = llvm::makeIntrusiveRefCnt<FileManager>(FileSystemOptions());
+	tooling::ToolInvocation invocation(std::move(options), std::make_unique<PrefixAction>(files), manager.get());
+	invocation.setDiagnosticConsumer(&diagnostics);
+	const bool success = invocation.run() && !diagnostics.getNumErrors() && !files.empty();
+	Object result{{"success", success}, {"files", std::move(files)}, {"diagnostics", std::move(diagnostics.entries)}};
+	std::string encoded;
+	llvm::raw_string_ostream stream(encoded);
+	stream << Value(std::move(result));
+	return rust::String(encoded);
 }
 
 // Compare loader names exactly. Ordinals and forwarded symbols require separate verification.
@@ -623,22 +716,7 @@ rust::String analyze(
 	if (unit)
 	{
 		const auto& manager = unit->getSourceManager();
-		Array files;
-		for (auto iterator = manager.fileinfo_begin(); iterator != manager.fileinfo_end(); ++iterator)
-		{
-			const auto file = manager.translateFile(iterator->first);
-			if (file.isInvalid())
-			{
-				continue;
-			}
-
-			const auto buffer = manager.getBufferData(file);
-			const auto digest = llvm::SHA256::hash(llvm::arrayRefFromStringRef(buffer));
-			files.push_back(
-				Object{{"path", iterator->first.getName().str()}, {"size", buffer.size()}, {"sha256", llvm::toHex(digest)}}
-			);
-		}
-		result["files"] = std::move(files);
+		result["files"] = inputFiles(manager);
 		auto selectedFile = manager.getMainFileID();
 		if (!focus.empty())
 		{

@@ -33,6 +33,10 @@ pub(super) struct Build {
     #[arg(long = "plan")]
     is_plan: bool,
 
+    /// Share a Clang prefix for matching forced includes within this batch.
+    #[arg(long = "share-pch")]
+    should_share_pch: bool,
+
     /// Bound the number of unique inputs considered, including cache hits.
     #[arg(long)]
     limit: Option<usize>,
@@ -77,6 +81,7 @@ impl Build {
             })
             .unwrap_or(&root);
         let catalog = self.catalog(&sources, &engine, boundary)?;
+        let mut headers = self.should_share_pch.then(unit::SharedHeaders::default);
         let mut attempted = 0;
         let mut results = Vec::new();
         for source in &sources {
@@ -111,11 +116,13 @@ impl Build {
                     &flags,
                     wrapper.as_deref(),
                     true,
+                    headers.as_mut(),
                 )
             });
             results.push(match outcome {
                 Ok(report) => json!({"source":source,"status":report["status"],
-                    "configuration":report["configuration"],"cached":report["cached"]==true}),
+                    "configuration":report["configuration"],"cached":report["cached"]==true,
+                    "pch":if report["cached"]==true{json!("cached")}else{report["pch"].clone()}}),
                 Err(error) => json!({"source":source,"status":"failed","reason":error.to_string()}),
             });
         }

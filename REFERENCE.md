@@ -69,8 +69,18 @@ ucg discover C:\Work\Game\Source\Game\Example.cpp --target UnrealEditor
 ucg analyze game C:\Work\Game\Source\Game\Example.cpp --auto --engine-root C:\UE_5.9
 ucg analyze-project game --target UnrealEditor --build-config Development --plan
 ucg analyze-project game --target UnrealEditor --build-config Development --limit 2
+ucg analyze-project game --target UnrealEditor --build-config Development --share-pch
 ucg watch game --analyze --target UnrealEditor --build-config Development --once
 ```
+
+`--share-pch` on project analysis or watch opts into sharing the first UBT
+forced include across units with identical arguments in one batch. The embedded
+Clang creates its own temporary prefix. It does not load an MSVC PCH. Recorded
+inputs are checked again before reuse. The batch reports `built`, `reused`,
+`cached`, `no_forced_include` or `fallback` in `pch`. If prefix preparation
+or validation fails, the unit is parsed with the original textual includes.
+Small batches can cost more than they save. Use ordinary analysis for headers
+whose behavior depends on the main file, time or other volatile context.
 
 Use `--engine-root` or `UCG_ENGINE_ROOT` to select the installation. Automatic
 selection checks direct sources and generated unity members. For one source,

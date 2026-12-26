@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{index::canonical, semantic};
 
+mod prefix;
+pub use prefix::SharedHeaders;
+
 /// A newer request for the same configuration supersedes any in-flight compilation.
 const REQUESTS: &str = "CREATE TABLE IF NOT EXISTS requests(
  label TEXT,path TEXT,config TEXT,serial INTEGER,PRIMARY KEY(label,path,config))";
@@ -247,7 +250,7 @@ pub fn analyze_member(
     options: &[String],
     wrapper: Option<&Path>,
 ) -> Result<Value> {
-    run_member(database, label, path, options, wrapper, false)
+    run_member(database, label, path, options, wrapper, false, None)
 }
 
 /// Reuse complete analyses only when every recorded input still matches.
@@ -258,6 +261,7 @@ pub fn run_member(
     options: &[String],
     wrapper: Option<&Path>,
     can_reuse: bool,
+    headers: Option<&mut SharedHeaders>,
 ) -> Result<Value> {
     let mut connection =
         Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -272,13 +276,19 @@ pub fn run_member(
         }
     }
 
-    let mut report = if let Some(primary) = wrapper {
-        let mut analysis = semantic::focused(Path::new(&primary), options, &request.path)?;
-        analysis["unity"] = json!(primary);
-        analysis
+    let primary = Path::new(wrapper.as_deref().unwrap_or(&request.path));
+    let focus = if wrapper.is_some() {
+        request.path.as_str()
     } else {
-        semantic::analyze(Path::new(&request.path), options)?
+        ""
     };
+    let mut report = match headers {
+        Some(cache) => cache.analyze(primary, options, focus)?,
+        None => semantic::focused(primary, options, focus)?,
+    };
+    if let Some(primary) = wrapper {
+        report["unity"] = json!(primary);
+    }
     // Return the exact SQLite key even if Windows normalized separators for Clang.
     report["source"] = json!(request.path);
     report["request"] = json!(request.serial);

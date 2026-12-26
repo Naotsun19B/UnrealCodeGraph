@@ -1,6 +1,6 @@
 //! Validate owned Clang data before exposing direct call edges.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ mod bridge {
     // SAFETY: C++ copies the data before destroying the translation unit.
     unsafe extern "C++" {
         include!("analyze.h");
+        fn precompile(header: &str, output: &str, arguments: &[String]) -> String;
         #[cxx_name = "checkImports"]
         fn check_imports(consumer: &[u8], provider: &[u8], module: &str) -> Result<String>;
         fn analyze(path: &str, source: &str, arguments: &[String], focus: &str) -> String;
@@ -62,8 +63,11 @@ pub fn analyze(path: &Path, arguments: &[String]) -> Result<Value> {
 
 /// Parse the actual build input while limiting emitted sites to one physical member.
 pub(crate) fn focused(path: &Path, arguments: &[String], focus: &str) -> Result<Value> {
-    let path = std::path::absolute(path)?;
-    let source = std::fs::read_to_string(&path)?;
+    parse(path, arguments, focus, &[])
+}
+
+/// Keep language mode and bundled builtin headers identical for producer and consumer.
+fn options(arguments: &[String]) -> Result<Vec<String>> {
     let mut options = vec!["-std=c++20".to_owned()];
     let resources = std::env::current_exe()?
         .parent()
@@ -73,6 +77,27 @@ pub(crate) fn focused(path: &Path, arguments: &[String], focus: &str) -> Result<
         options.push(format!("-resource-dir={}", resources.display()));
     }
     options.extend_from_slice(arguments);
+    Ok(options)
+}
+
+/// Build a private binary prefix using the same statically linked Clang.
+pub(crate) fn precompile(header: &str, output: &str, arguments: &[String]) -> Result<Value> {
+    let encoded = bridge::precompile(header, output, &options(arguments)?);
+    let mut result: Value = serde_json::from_str(&encoded)?;
+    result["directory"] = json!(std::env::current_dir()?);
+    Ok(result)
+}
+
+/// Merge the complete prefix manifest even for lazily deserialized declarations.
+pub(crate) fn parse(
+    path: &Path,
+    arguments: &[String],
+    focus: &str,
+    prefix: &[Value],
+) -> Result<Value> {
+    let path = std::path::absolute(path)?;
+    let source = std::fs::read_to_string(&path)?;
+    let options = options(arguments)?;
 
     let encoded = bridge::analyze(
         path.to_str().context("invalid source path")?,
@@ -81,11 +106,64 @@ pub(crate) fn focused(path: &Path, arguments: &[String], focus: &str) -> Result<
         focus,
     );
     let mut report: Value = serde_json::from_str(&encoded)?;
+    if !prefix.is_empty()
+        && let Some(files) = report["files"].as_array_mut()
+    {
+        let mut paths = std::collections::HashMap::new();
+        for file in &*files {
+            paths.insert(file["path"].as_str(), &file["sha256"]);
+        }
+        let mut extra = Vec::new();
+        for file in prefix {
+            if let Some(hash) = paths.get(&file["path"].as_str()) {
+                ensure!(**hash == file["sha256"], "prefix input changed");
+            } else {
+                extra.push(file.clone());
+            }
+        }
+        files.extend(extra);
+        // Deserialized Clang locations may use native separators for the same header.
+        // Preserve the spelling in the producer's manifest for downstream identity checks.
+        let spellings: std::collections::HashMap<PathBuf, String> = files
+            .iter()
+            .filter_map(|file| file["path"].as_str())
+            .map(|path| (PathBuf::from(path), path.to_owned()))
+            .collect();
+        for key in ["declarations", "calls", "transfers", "diagnostics"] {
+            restore_paths(&mut report[key], &spellings);
+        }
+    }
     validate(&mut report)?;
     report["source"] = json!(path);
     report["arguments"] = json!(options);
     report["directory"] = json!(std::env::current_dir()?);
     Ok(report)
+}
+
+/// Resolve only separator-equivalent paths, without suffix or case heuristics.
+fn restore_paths(value: &mut Value, spellings: &std::collections::HashMap<PathBuf, String>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                restore_paths(item, spellings);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if key == "path" {
+                    if let Some(original) = field
+                        .as_str()
+                        .and_then(|path| spellings.get(Path::new(path)))
+                    {
+                        *field = json!(original);
+                    }
+                } else {
+                    restore_paths(field, spellings);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Check half-open byte ranges against the original Clang buffers.
