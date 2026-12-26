@@ -19,6 +19,9 @@ use ucg::index::{self, Scope};
 /// Search history is per database and never stored in the shared index.
 const HISTORY_LIMIT: usize = 30;
 
+/// Browser ports change at every startup, so store this outside browser storage.
+const LANGUAGE_FILE: &str = "ui-language";
+
 /// Only results from the current query can be opened in another application.
 pub(super) struct Session {
     /// Current local index.
@@ -40,7 +43,7 @@ pub(super) struct Session {
     worker: Option<Receiver<Update>>,
 
     /// Most recent checkpoint.
-    progress: String,
+    progress: Value,
 
     /// Last authenticated activity.
     pub(super) last: Instant,
@@ -59,9 +62,18 @@ impl Session {
             generation: 0,
             cancel: Arc::default(),
             worker: None,
-            progress: String::new(),
+            progress: Value::Null,
             last: Instant::now(),
             closed: false,
+        }
+    }
+
+    /// Only return known locale codes to the embedded HTML.
+    pub(super) fn language(&self) -> &'static str {
+        match std::fs::read_to_string(self.directory.join(LANGUAGE_FILE)).as_deref() {
+            Ok("ja") => "ja",
+            Ok("en") => "en",
+            _ => "",
         }
     }
 
@@ -136,7 +148,7 @@ impl Session {
                 }
                 _ => {
                     self.worker = None;
-                    bail!("索引の更新処理が終了しました");
+                    bail!("workerStopped");
                 }
             }
         }
@@ -146,6 +158,12 @@ impl Session {
     pub(super) fn handle(&mut self, command: &Value) -> Result<Value> {
         let text = |key: &str| command[key].as_str().unwrap_or_default().trim();
         let operation = text("op");
+        if operation == "language" {
+            let language = text("language");
+            ensure!(matches!(language, "en" | "ja"), "preference");
+            std::fs::write(self.directory.join(LANGUAGE_FILE), language).context("preference")?;
+            return Ok(json!({}));
+        }
         if operation == "poll" {
             return self.poll();
         }
@@ -156,7 +174,7 @@ impl Session {
         if operation == "init" && self.worker.is_some() {
             return self.poll();
         }
-        ensure!(self.worker.is_none(), "索引を更新中です");
+        ensure!(self.worker.is_none(), "busy");
         let label = text("label");
         match operation {
             "init" => self.roots(""),
@@ -168,18 +186,18 @@ impl Session {
                 std::fs::write(self.history_path(), "[]")?;
                 Ok(json!({}))
             }
-            "source" | "asset" => Ok(json!({"path":native::pick(operation)})),
+            "source" | "asset" => Ok(json!({"path":native::pick(operation,text("locale"))})),
             "blueprint" => {
                 let path = Path::new(text("path"));
                 ensure!(
                     path.extension()
                         .is_some_and(|extension| extension.eq_ignore_ascii_case("uasset")),
-                    ".uasset を選択してください"
+                    "needAsset"
                 );
                 ucg::blueprint::inspect(path)
             }
             "database" => {
-                if let Some(path) = native::pick(operation) {
+                if let Some(path) = native::pick(operation, text("locale")) {
                     index::maintenance::list(&path)?;
                     self.database = path;
                     self.facts.clear();
@@ -190,10 +208,7 @@ impl Session {
                 let (source, engine) = if operation == "refresh" {
                     index::maintenance::owner(&self.database, label)?
                 } else {
-                    ensure!(
-                        !text("path").is_empty() && !label.is_empty(),
-                        "パスとラベルを入力してください"
-                    );
+                    ensure!(!text("path").is_empty() && !label.is_empty(), "needPath");
                     ensure!(
                         !self.database.exists()
                             || !self.roots("")?["labels"]
@@ -201,7 +216,7 @@ impl Session {
                                 .context("labels")?
                                 .iter()
                                 .any(|row| row["label"] == label),
-                        "このラベルは登録済みです"
+                        "duplicate"
                     );
                     (PathBuf::from(text("path")), None)
                 };
@@ -219,17 +234,14 @@ impl Session {
                     }
                 });
                 self.worker = Some(receiver);
-                self.progress = "ファイルを確認中".to_owned();
+                self.progress = json!({"phase":"checking"});
                 self.poll()
             }
             "search" => {
                 let name = text("name");
                 let mode = text("mode");
                 let other = if mode == "compare" { text("other") } else { "" };
-                ensure!(
-                    !name.is_empty() && !label.is_empty(),
-                    "索引とシンボル名を指定してください"
-                );
+                ensure!(!name.is_empty() && !label.is_empty(), "needSymbol");
                 let scope = match mode {
                     "calls" => Scope::Calls,
                     "related" => Scope::Related,
@@ -259,10 +271,7 @@ impl Session {
                 )
             }
             "preview" | "editor" => {
-                ensure!(
-                    command["generation"] == self.generation,
-                    "検索結果が変わりました"
-                );
+                ensure!(command["generation"] == self.generation, "changedResults");
                 let fact = self
                     .facts
                     .get(command["id"].as_u64().context("id")? as usize)
@@ -379,7 +388,7 @@ fn installed_editor(editor: &str) -> Option<PathBuf> {
 fn editor_arguments(editor: &str, path: &str, line: u64) -> Result<Vec<String>> {
     ensure!(
         path.as_bytes().get(1) == Some(&b':') && path.as_bytes().get(2) == Some(&b'/') && line > 0,
-        "ローカルファイルを指定してください"
+        "needLocal"
     );
     match editor {
         "code" => Ok(vec!["--goto".into(), format!("{path}:{line}")]),
@@ -390,7 +399,7 @@ fn editor_arguments(editor: &str, path: &str, line: u64) -> Result<Vec<String>> 
             "/Command".into(),
             format!("Edit.Goto {line}"),
         ]),
-        _ => bail!("unknown editor"),
+        _ => bail!("missingEditor"),
     }
 }
 
@@ -416,7 +425,7 @@ fn open_editor(editor: &str, path: &str, line: u64) -> Result<()> {
 fn editor_url(editor: &str, path: &str, line: u64) -> Result<String> {
     ensure!(
         path.as_bytes().get(1) == Some(&b':') && path.as_bytes().get(2) == Some(&b'/'),
-        "ローカルドライブのファイルを指定してください"
+        "needLocal"
     );
     let mut encoded = String::new();
     for byte in path.bytes() {
@@ -431,13 +440,33 @@ fn editor_url(editor: &str, path: &str, line: u64) -> Result<String> {
         "rider" => Ok(format!(
             "jetbrains://rider/navigate/reference?path={encoded}:{line}"
         )),
-        _ => bail!("unknown editor"),
+        _ => bail!("missingEditor"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new port or workspace should preserve the explicit language, independent of history.
+    #[test]
+    fn stores_only_supported_languages() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = || Session::new(directory.path().join("game.db"), directory.path().into());
+        assert_eq!(session().language(), "");
+        for language in ["ja", "en"] {
+            session().handle(&json!({"op":"language","language":language}))?;
+            session().handle(&json!({"op":"clear"}))?;
+            assert_eq!(session().language(), language);
+        }
+        assert!(
+            session()
+                .handle(&json!({"op":"language","language":"invalid"}))
+                .is_err()
+        );
+        assert_eq!(session().language(), "en");
+        Ok(())
+    }
 
     /// Verify both directions and persistent history on an actual index.
     #[test]

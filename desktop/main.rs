@@ -88,6 +88,8 @@ fn serve(
             "200 OK",
             "text/html",
             include_str!("index.html")
+                .replace("__LANGUAGE__", session.language())
+                .replace("/*MESSAGES*/", include_str!("messages.json"))
                 .replace("/*STYLE*/", include_str!("style.css"))
                 .replace("/*APP*/", include_str!("app.js")),
         ),
@@ -147,13 +149,47 @@ fn launch() -> Result<()> {
 /// Surface launch failures even without a terminal.
 fn main() {
     if let Err(error) = launch() {
-        native::error(&format!("{error:#}"));
+        let details = if error.to_string() == "missingEditor" {
+            "Check your default browser. / 既定のブラウザーを確認してください。".to_owned()
+        } else {
+            format!("{error:#}")
+        };
+        native::error(&format!(
+            "Could not start UnrealCodeGraph.\nUnrealCodeGraph を起動できませんでした。\n\n{details}"
+        ));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every static control and literal browser message needs matching bilingual parameters.
+    #[test]
+    fn checks_browser_translations() -> Result<()> {
+        let catalog: Value = serde_json::from_str(include_str!("messages.json"))?;
+        let parameters = regex::Regex::new(r"\{\w+\}")?;
+        for (key, pair) in catalog.as_object().context("message catalog")? {
+            let placeholders = |locale: &str| {
+                let text = pair[locale].as_str().expect("missing translation");
+                assert!(!text.trim().is_empty(), "{key} {locale}");
+                let mut names = parameters
+                    .find_iter(text)
+                    .map(|item| item.as_str().to_owned())
+                    .collect::<Vec<_>>();
+                names.sort();
+                names
+            };
+            assert_eq!(placeholders("en"), placeholders("ja"), "{key}");
+        }
+        let keys = regex::Regex::new(r#"(?:data-(?:text|placeholder|aria)=|\bt\()"(\w+)""#)?;
+        for source in [include_str!("index.html"), include_str!("app.js")] {
+            for key in keys.captures_iter(source) {
+                assert!(catalog.get(&key[1]).is_some(), "missing {}", &key[1]);
+            }
+        }
+        Ok(())
+    }
 
     /// A foreign site must not be able to use the local command endpoint.
     #[test]

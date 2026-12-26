@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use ucg::index::{self, Scope, maintenance};
 
@@ -30,13 +30,13 @@ pub(super) enum Action {
 /// Messages cross the worker boundary without passing window handles.
 pub(super) enum Update {
     /// Current indexing checkpoint.
-    Progress(String),
+    Progress(Value),
 
     /// Available roots and optional selection.
     Roots(Vec<Value>, String),
 
     /// Search summary with original evidence.
-    Matches(String, Vec<Value>),
+    Matches(Value, Vec<Value>),
 
     /// Operation could not be completed.
     Error(String),
@@ -53,7 +53,7 @@ pub(super) fn run(
         Action::Open if !database.exists() => return Ok(Update::Roots(Vec::new(), String::new())),
         Action::Open => String::new(),
         Action::Index(label, source, engine) => {
-            ensure!(!label.is_empty(), "ラベルを入力してください");
+            ensure!(!label.is_empty(), "needLabel");
             index::refresh_with(
                 database,
                 &label,
@@ -61,9 +61,11 @@ pub(super) fn run(
                 engine.as_deref(),
                 false,
                 |phase, done, total| {
-                    ensure!(!cancel.load(Ordering::Relaxed), "索引の更新を中止しました");
+                    ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
                     if done % 100 == 0 || done == total {
-                        updates.send(Update::Progress(format!("{phase}    {done} / {total}")))?;
+                        updates.send(Update::Progress(
+                            json!({"phase":phase,"done":done,"total":total}),
+                        ))?;
                     }
                     Ok(())
                 },
@@ -84,24 +86,11 @@ pub(super) fn run(
                 other => other,
             };
             let lookup = index::lookup_scope(&snapshot, &label, symbol, interactive)?;
-            let mut status = match lookup["status"].as_str() {
-                Some("truncated") => "先頭 8 件を表示中。修飾名で絞り込めます",
-                Some("stale") => "変更されたファイルがあります。索引を更新してください",
-                Some("multiple") => "複数の候補があります",
-                Some("candidate") => "構文上の候補",
-                _ => "この範囲で一致する候補がありません",
-            }
-            .to_owned();
-            if scope == Scope::Calls {
-                status.push_str("  ·  呼び出しは名前のみで照合");
-            }
+            let status = json!({"kind":lookup["status"],"calls":scope==Scope::Calls});
             return Ok(Update::Matches(status, rows(&lookup)?));
         }
         Action::Compare(left, right, name) => {
-            ensure!(
-                !right.is_empty() && left != right,
-                "異なる比較先を選んでください"
-            );
+            ensure!(!right.is_empty() && left != right, "different");
             let connection = index::reader(database)?;
             let snapshot = connection.unchecked_transaction()?;
             let comparison = index::compare_evidence(
@@ -110,18 +99,7 @@ pub(super) fn run(
             );
             let mut matches = rows(&comparison["before"])?;
             matches.extend(rows(&comparison["after"])?);
-            let changes = comparison["changes"].as_array().map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            });
-            let status = match changes {
-                Some(fields) if fields.is_empty() => "比較対象の宣言項目に差分なし".to_owned(),
-                Some(fields) => format!("変更項目    {fields}"),
-                None => "比較未確定。両方の原文を確認してください".to_owned(),
-            };
+            let status = json!({"kind":"compare","changes":comparison["changes"]});
             return Ok(Update::Matches(status, matches));
         }
     };
@@ -150,7 +128,7 @@ pub(super) fn preview(fact: &Value) -> Result<String> {
     let source = std::fs::read_to_string(path)?;
     ensure!(
         fact["hash"] == blake3::hash(source.as_bytes()).to_hex().as_str(),
-        "索引作成後に内容が変わりました。索引を更新してください。"
+        "changedFile"
     );
     let start = line.saturating_sub(CONTEXT + 1);
     let mut display = String::new();
@@ -193,7 +171,12 @@ mod tests {
             panic!("expected comparison")
         };
         assert_eq!(facts.len(), 2);
-        assert!(status.contains("parameters"));
+        assert!(
+            status["changes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("parameters"))
+        );
         assert!(preview(&facts[0])?.contains("Send(int)"));
         let Update::Matches(status, calls) = execute(Action::Search(
             "old".into(),
@@ -203,7 +186,7 @@ mod tests {
         else {
             panic!("expected calls")
         };
-        assert!(status.contains("名前のみ"));
+        assert!(status["calls"] == true);
         assert_eq!(calls[0]["line"], 2);
         std::fs::write(temporary.path().join("old.cpp"), "void Other();")?;
         assert!(preview(&facts[0]).is_err());

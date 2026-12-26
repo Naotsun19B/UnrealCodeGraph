@@ -1,6 +1,60 @@
 "use strict";
 const byId = id => document.getElementById(id);
-const modes = {declarations:"宣言", calls:"呼び出し", related:"関連箇所", compare:"比較"};
+const messages = JSON.parse(byId("messages").textContent);
+const modes = ["declarations","calls","related","compare"];
+const language = byId("language");
+let locale = document.documentElement.dataset.language || (/^ja(-|$)/i.test(navigator.language) ? "ja" : "en");
+let entries = [], graphPage = 0, lastError, sourceError, searching = false, initialized = false;
+
+function t(key, values = {}) {
+    const template = messages[key]?.[locale] ?? messages[key]?.en ?? key;
+    return template.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
+}
+function describe(reason) {
+    const key = reason?.message;
+    if (key === "preference" || key?.startsWith("preference:")) return t("preference");
+    if (Object.hasOwn(messages, key)) return t(key);
+    return t(reason?.operation === "blueprint" ? "invalidAsset" : "failure", {details:key || String(reason)});
+}
+function statusText(status) {
+    if (status.kind !== "compare") return t(status.kind) + (status.calls ? t("spelling") : "");
+    if (!status.changes) return t("uncertain");
+    const fields = status.changes.map(field => t(field)).join(locale === "ja" ? "、" : ", ");
+    return fields ? t("changed", {fields}) : t("same");
+}
+function paintLanguage() {
+    document.documentElement.lang = language.value = locale;
+    for (const item of document.querySelectorAll("[data-text]")) item.textContent = t(item.dataset.text);
+    for (const item of document.querySelectorAll("[data-aria]")) item.setAttribute("aria-label",t(item.dataset.aria));
+    for (const item of document.querySelectorAll("[data-placeholder]")) item.placeholder = t(item.dataset.placeholder);
+    choose(mode);
+    recent(entries);
+    const comparison = other.value;
+    workspace();
+    other.value = comparison;
+    if (!initialized) byId("intro").textContent = t("loading");
+    byId("fold").textContent = t(byId("graph").hidden ? "expand" : "fold");
+    if (found) {
+        describeMatches(found);
+        if (found.graph) graph(found.graph, graphPage);
+        if (!found.rows[selected]) {
+            byId("file").textContent = t("file");
+            byId("code").textContent = t("noSource");
+        } else if (sourceError) byId("code").textContent = describe(sourceError);
+    }
+    if (searching) byId("status").textContent = t("searching");
+    if (lastError) error(lastError);
+    for (const field of document.querySelectorAll("input[required]")) field.setCustomValidity("");
+}
+language.onchange = async () => {
+    locale = language.value;
+    paintLanguage();
+    await api("language", {language:locale});
+};
+for (const input of document.querySelectorAll("input[required]")) {
+    input.oninvalid = () => input.setCustomValidity(t("required"));
+    input.addEventListener("input", () => input.setCustomValidity(""));
+}
 const token = location.hash.slice(1) || sessionStorage.getItem("session");
 sessionStorage.setItem("session", token);
 history.replaceState(null, "", "/");
@@ -20,38 +74,41 @@ function button(text, action, className) {
     item.onclick = action;
     return item;
 }
-function error(message) {
-    byId("notice").hidden = !message;
-    byId("notice").textContent = message;
+function error(reason) {
+    lastError = reason;
+    byId("notice").hidden = !reason;
+    byId("notice").textContent = reason ? describe(reason) : "";
 }
-window.onunhandledrejection = event => error(event.reason.message);
+window.onunhandledrejection = event => error(event.reason);
 async function api(op, args = {}) {
     const response = await fetch("/api", {method:"POST", headers:{"X-Ucg":token},
-        body:JSON.stringify({op, ...args})});
-    if (!response.ok) throw Error("再起動して接続してください");
+        body:JSON.stringify({op, locale, ...args})}).catch(() => {throw Error("restart");});
+    if (!response.ok) throw Error("restart");
     const data = await response.json();
-    if (data.error) throw Error(data.error);
+    if (data.error) throw Object.assign(Error(data.error), {operation:op});
     return data;
 }
-function recent(entries) {
+function recent(items) {
+    entries = items;
     byId("history").replaceChildren(...entries.map(entry => {
         const item = button(entry.name, () => {
             label.value = entry.label;
             reset();
             other.value = entry.other;
+            query.setCustomValidity("");
             query.value = entry.name;
             choose(entry.mode);
             search();
         }, "recent");
         item.title = entry.name;
-        item.append(el("small", entry.label + "  ·  " + modes[entry.mode]));
+        item.append(el("small", entry.label + "  ·  " + t(entry.mode)));
         return item;
     }));
 }
 function choose(key) {
     mode = key;
-    byId("modes").replaceChildren(...Object.entries(modes).map(([id, title]) =>
-        button(title, () => {
+    byId("modes").replaceChildren(...modes.map(id =>
+        button(t(id), () => {
             choose(id);
             if (query.value.trim() && (id !== "compare" || other.value)) search();
             else resetView();
@@ -59,6 +116,7 @@ function choose(key) {
     other.hidden = key !== "compare";
 }
 function resetView() {
+    searching = false;
     requestId++;
     previewId++;
     found = selected = null;
@@ -69,23 +127,28 @@ function resetView() {
 }
 function reset() {
     resetView();
+    workspace();
+}
+function workspace() {
     const root = roots.find(item => item.label === label.value);
-    byId("stats").textContent = root ? root.files.toLocaleString() + " ファイル  ·  Clang " + root.units + " 件" : "未登録";
+    byId("stats").textContent = root ? t("stats",{files:root.files.toLocaleString(locale),units:root.units.toLocaleString(locale)}) : t("empty");
     byId("stats").title = root?.root || "";
     byId("refresh").disabled = !root;
     other.replaceChildren(...roots.filter(item => item !== root).map(item => new Option(item.label)));
-    byId("intro").textContent = root ? "シンボルからコードを辿る" : "索引を追加して始めましょう";
-    byId("tip").textContent = root ? "関数の宣言を検索すると、呼び出し元と呼び出し先の候補を表示します。" : "プロジェクトやフォルダーを追加するか、既存の DB を開いてください。";
+    byId("intro").textContent = root ? t("start") : t("intro");
+    byId("tip").textContent = root ? t("tip") : t("addTip");
     byId("samples").replaceChildren(...(root ? ["BeginPlay","Tick","SButton::FArguments::Text"].map(name =>
-        button(name, () => jump(name))) : [button("＋ 索引を追加", () => byId("add").click(), "primary")]));
+        button(name, () => jump(name))) : [button(t("add"), () => byId("add").click(), "primary")]));
 }
 function show(data) {
     if (data.progress != null) {
         if (!byId("busy").open) byId("busy").showModal();
-        byId("progress").textContent = data.progress;
+        const {phase,done,total} = data.progress;
+        byId("progress").textContent = t(phase) + (total ? "  " + done.toLocaleString(locale) + " / " + total.toLocaleString(locale) : "");
         return;
     }
     if (!data.labels) return;
+    initialized = true;
     byId("busy").close();
     byId("workspace").textContent = byId("workspace").title = data.database;
     const previous = data.selected || label.value;
@@ -96,6 +159,7 @@ function show(data) {
     reset();
 }
 function jump(name) {
+    query.setCustomValidity("");
     query.value = name.split(/->|\./).pop();
     choose("declarations");
     search();
@@ -103,16 +167,17 @@ function jump(name) {
 async function search() {
     const current = ++requestId;
     error("");
-    byId("status").textContent = "検索中…";
+    searching = true;
+    byId("status").textContent = t("searching");
     const data = await api("search", {name:query.value.trim(),label:label.value,mode,other:other.value})
-        .catch(reason => {byId("status").textContent = ""; throw reason;});
+        .catch(reason => {if (current === requestId) byId("status").textContent = ""; throw reason;})
+        .finally(() => {if (current === requestId) searching = false;});
     if (current !== requestId) return;
     found = data;
     recent(data.history);
     byId("welcome").hidden = true;
     byId("results").hidden = false;
-    byId("status").textContent = data.status;
-    byId("count").textContent = data.count + " 件";
+    describeMatches(data);
     byId("list").replaceChildren(...data.rows.slice(0,data.count).map((row,id) => {
         const item = button(row.name, () => preview(id), "entry");
         item.title = row.name;
@@ -124,7 +189,12 @@ async function search() {
     if (data.graph) graph(data.graph);
     await preview(data.count ? 0 : data.graph?.incoming[0]);
 }
+function describeMatches(data) {
+    byId("status").textContent = statusText(data.status);
+    byId("count").textContent = t("count", {count:data.count});
+}
 function graph(data, page = 0) {
+    graphPage = page;
     const size = 3;
     const pages = Math.ceil(Math.max(data.incoming.length, data.outgoing.length) / size);
     byId("pager").hidden = pages < 2;
@@ -134,13 +204,14 @@ function graph(data, page = 0) {
     byId("prev").onclick = () => graph(data, page - 1);
     byId("next").onclick = () => graph(data, page + 1);
     byId("graph").scrollTop = 0;
-    byId("warning").textContent = "構文上の候補 · 同名を含む" + (data.limited || found.status.includes("先頭") ? " · 一部のみ表示" : "");
-    for (const [key, title] of [["incoming","呼び出し元"],["focus","検索対象"],["outgoing","呼び出し先"]]) {
+    byId("warning").textContent = t("warning") + (data.limited || found.status.kind === "truncated" ? t("limited") : "");
+    for (const key of ["incoming","focus","outgoing"]) {
+        const title = t(key);
         const ids = key === "focus" ? [found.rows.findIndex(row => row.kind === "function")]
             : data[key].slice(page * size, (page + 1) * size);
         const container = byId(key);
         container.replaceChildren();
-        if (!ids.length) container.append(el("small", title + (data[key].length ? "は前のページにあります" : "の候補なし")));
+        if (!ids.length) container.append(el("small", t(data[key].length ? "previousOnly" : key === "incoming" ? "noIncoming" : "noOutgoing")));
         for (const id of ids) {
             const row = found.rows[id];
             const name = key === "focus" ? data.name : key === "incoming" ? row.caller : row.name;
@@ -155,7 +226,7 @@ function graph(data, page = 0) {
             node.append(el("em",key === "focus" ? "◎" : "ƒ"),view);
             if (key !== "focus") {
                 const link = button("→", () => jump(name), "jump");
-                link.title = name + " を検索";
+                link.title = t("jump",{name});
                 node.append(link);
             }
             container.append(node);
@@ -188,16 +259,17 @@ async function preview(id) {
     const current = ++previewId;
     const row = found.rows[id], code = byId("code");
     selected = id;
+    sourceError = null;
     document.querySelectorAll("[data-id]").forEach(item => item.classList.toggle("active", Number(item.dataset.id) === id));
-    byId("file").textContent = row ? row.path.split("/").pop() + "  ·  L" + row.line : "ソース";
+    byId("file").textContent = row ? row.path.split("/").pop() + "  ·  L" + row.line : t("file");
     byId("path").textContent = row?.path || "";
     byId("copy").disabled = !row;
     byId("open").disabled = true;
     code.replaceChildren();
-    if (!row) {code.textContent = "   表示できる候補がありません";return;}
-    const result = await api("preview",{generation:found.generation,id}).catch(reason => ({error:reason.message}));
+    if (!row) {code.textContent = t("noSource");return;}
+    const result = await api("preview",{generation:found.generation,id}).catch(reason => ({error:reason}));
     if (current !== previewId) return;
-    if (result.error) {code.textContent = result.error;return;}
+    if (result.error) {sourceError = result.error;code.textContent = describe(sourceError);return;}
     byId("open").disabled = false;
     for (const line of result.source.split("\r\n")) {
         const match = line.match(/^([> ]) +(\d+)  (.*)$/);
@@ -212,7 +284,7 @@ async function preview(id) {
 async function heartbeat() {
     if (closed) return;
     try {show(await api("poll"));}
-    catch (reason) {byId("busy").close();error(reason.message);}
+    catch (reason) {byId("busy").close();error(reason);}
     timer = setTimeout(heartbeat,byId("busy").open ? 400 : 15000);
 }
 async function index(op) {
@@ -226,18 +298,23 @@ other.onchange = () => query.value && search();
 byId("search").onsubmit = event => {event.preventDefault();search();};
 byId("clear").onclick = async () => {await api("clear");recent([]);};
 byId("db").onclick = async () => show(await api("database"));
-byId("asset").onclick = () => byId("blueprint").showModal();
+byId("asset").onclick = () => {
+    updateAsset();
+    byId("blueprint").showModal();
+};
 byId("dismiss").onclick = () => byId("blueprint").close();
 byId("browse").onclick = async () => {
     const {path} = await api("asset");
     if (path) {
+        byId("assetPath").setCustomValidity("");
         byId("assetPath").value = path;
         byId("inspect").requestSubmit();
     }
 };
-let assetRequest = 0;
+let assetRequest = 0, updateAsset = () => {};
 byId("assetPath").oninput = () => {
     assetRequest++;
+    updateAsset = () => {};
     byId("nodes").replaceChildren();
     byId("filter").hidden = true;
     byId("summary").textContent = "";
@@ -247,12 +324,15 @@ byId("inspect").onsubmit = async event => {
     byId("assetPath").oninput();
     const current = assetRequest;
     const summary = byId("summary"), filter = byId("filter");
-    summary.textContent = "アセットを読み込んでいます…";
+    summary.textContent = t("loadingAsset");
     try {
         const data = await api("blueprint", {path:byId("assetPath").value});
         if (current !== assetRequest) return;
-        summary.textContent = "関数呼び出しノード " + data.call_nodes.length + " 件  ·  未読 " + data.skipped.length
-            + " 件  ·  実行経路は未確認。" + (label.value ? " 選択すると名前で C++ を検索します。" : "");
+        updateAsset = () => {
+            summary.textContent = t("assetSummary",{nodes:data.call_nodes.length,skipped:data.skipped.length})
+                + (label.value ? t("assetTip") : "");
+            filter.oninput();
+        };
         filter.hidden = !data.call_nodes.length;
         filter.value = "";
         filter.oninput = () => {
@@ -263,27 +343,32 @@ byId("inspect").onsubmit = async event => {
                     jump(row.function);
                 }, "entry");
                 item.disabled = !label.value;
-                item.append(el("small", (row.owner || (row.self_context ? "Self" : "所有者未確認")) + "  ·  " + row.node + "  ·  #" + row.export));
+                item.append(el("small", (row.owner || (row.self_context ? "Self" : t("owner"))) + "  ·  " + row.node + "  ·  #" + row.export));
                 return item;
             }));
-            if (matches.length > 500) byId("nodes").append(el("small","先頭500件を表示中。関数名を絞り込んでください。"));
+            if (matches.length > 500) byId("nodes").append(el("small",t("limitNodes")));
         };
-        filter.oninput();
+        updateAsset();
     } catch (reason) {
-        if (current === assetRequest) summary.textContent = reason.message;
+        if (current === assetRequest) {
+            updateAsset = () => {summary.textContent = describe(reason);};
+            updateAsset();
+        }
     }
 };
 byId("open").onclick = () => api("editor",{generation:found.generation,id:selected,editor:byId("editor").value});
 byId("copy").onclick = async () => {
     await navigator.clipboard.writeText(found.rows[selected].path);
-    byId("copy").textContent = "コピーしました";
-    setTimeout(() => byId("copy").textContent = "パスをコピー",1400);
+    byId("copy").textContent = t("copied");
+    setTimeout(() => byId("copy").textContent = t("copy"),1400);
 };
 byId("add").onclick = () => byId("dialog").showModal();
 byId("back").onclick = () => byId("dialog").close();
 byId("pick").onclick = async () => {
     const {path} = await api("source");
     if (path) {
+        byId("source").setCustomValidity("");
+        byId("newLabel").setCustomValidity("");
         byId("source").value = path;
         byId("newLabel").value = path.split(/[\\/]/).pop().replace(/\.[^.]+$/,"");
     }
@@ -295,13 +380,13 @@ byId("cancel").onclick = async () => show(await api("cancel"));
 byId("fold").onclick = () => {
     const graph = byId("graph");
     graph.hidden = !graph.hidden;
-    byId("fold").textContent = graph.hidden ? "展開" : "折りたたむ";
+    byId("fold").textContent = graph.hidden ? t("expand") : t("fold");
 };
 byId("exit").onclick = async () => {
     await api("close");
     closed = true;
     clearTimeout(timer);
-    document.body.replaceChildren(el("main","接続を終了しました。このタブを閉じてください。"));
+    document.body.replaceChildren(el("main",t("ended")));
 };
 document.onkeydown = event => {
     if (event.ctrlKey && event.key.toLowerCase() === "k") {
@@ -310,6 +395,5 @@ document.onkeydown = event => {
         query.select();
     }
 };
-choose(mode);
-byId("intro").textContent = "索引を読み込んでいます…";
+paintLanguage();
 api("init").then(data => {show(data);heartbeat();});

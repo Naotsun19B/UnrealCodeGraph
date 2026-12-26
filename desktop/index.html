@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en" data-language="__LANGUAGE__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -9,34 +9,34 @@
 <body>
 <aside>
   <div class="brand"><svg width="32" height="34" viewBox="0 0 32 34" fill="none"><path d="M7 8v17l18-8V6M7 8l18 9" stroke="#9c92ff" stroke-width="2.6"/><circle cx="7" cy="8" r="5" fill="#b1a6ff"/><circle cx="7" cy="25" r="5" fill="#8a7dff"/><circle cx="25" cy="17" r="5" fill="#6be5cc"/><circle cx="25" cy="5" r="3.5" fill="#6be5cc"/></svg>UnrealCodeGraph</div>
-  <div class="caption">ワークスペース <button id="db" class="plain">DB を開く</button></div>
+  <div class="caption"><span data-text="workspace"></span> <button id="db" class="plain" data-text="db"></button></div>
   <div id="workspace"></div>
-  <select id="label" aria-label="検索対象"></select>
+  <select id="label" data-aria="scope"></select>
   <div id="stats"></div>
-  <div class="pair"><button id="add">＋ 索引を追加</button><button id="refresh">更新</button></div>
-  <button id="asset">◇　Blueprint を調べる</button>
+  <div class="pair"><button id="add" data-text="add"></button><button id="refresh" data-text="refresh"></button></div>
+  <button id="asset" data-text="asset"></button>
   <hr>
-  <div class="caption">検索履歴 <button id="clear" class="plain">消去</button></div>
+  <div class="caption"><span data-text="history"></span> <button id="clear" class="plain" data-text="clear"></button></div>
   <div id="history"></div>
-  <footer><span><i></i> ローカル接続</span><button class="plain" id="exit">終了</button></footer>
+  <footer><span><i></i> <span data-text="local"></span></span><button class="plain" id="exit" data-text="exit"></button></footer>
 </aside>
 <main>
-  <header><h1>コード探索</h1><select id="editor" aria-label="エディター"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
+  <header><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
   <form id="search">
-    <div class="bar"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><input id="query" placeholder="関数、クラス、修飾名を検索" autocomplete="off" required aria-label="シンボル名"><kbd>Ctrl K</kbd><button class="primary">検索 ↵</button></div>
-    <nav><div id="modes"></div><select aria-label="比較先" id="other" hidden></select><span id="status" role="status"></span></nav>
+    <div class="bar"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><input id="query" data-placeholder="query" autocomplete="off" required data-aria="symbol"><kbd>Ctrl K</kbd><button class="primary" data-text="search"></button></div>
+    <nav><div id="modes"></div><select data-aria="other" id="other" hidden></select><span id="status" role="status"></span></nav>
   </form>
   <div id="notice" role="alert" hidden></div>
-  <section id="welcome"><div class="motif">⑂</div><h2 id="intro">索引を追加して始めましょう</h2><p id="tip"></p><div id="samples"></div></section>
+  <section id="welcome"><div class="motif">⑂</div><h2 id="intro"></h2><p id="tip"></p><div id="samples"></div></section>
   <div id="results" hidden>
     <section id="map">
-      <div class="sectionTitle"><b>呼び出しグラフ</b><small id="warning"></small><div id="pager" hidden><button id="prev" aria-label="前の候補">‹</button><span id="page"></span><button id="next" aria-label="次の候補">›</button></div><button class="plain" id="fold">折りたたむ</button></div>
+      <div class="sectionTitle"><b data-text="graph"></b><small id="warning"></small><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" data-text="fold"></button></div>
       <div id="graph"><div id="canvas"><svg id="edges"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
     </section>
     <div id="split">
-      <section class="matches"><div class="sectionTitle"><b>検索結果</b><small id="count"></small></div><div id="list"></div></section>
+      <section class="matches"><div class="sectionTitle"><b data-text="results"></b><small id="count"></small></div><div id="list"></div></section>
       <section id="preview">
-        <div class="sectionTitle"><b id="file"></b><button id="copy" class="plain">パスをコピー</button><button id="open">エディターで開く ↗</button></div>
+        <div class="sectionTitle"><b id="file"></b><button id="copy" class="plain" data-text="copy"></button><button id="open" data-text="open"></button></div>
         <div id="path"></div><pre id="code"></pre>
       </section>
     </div>
@@ -44,23 +44,24 @@
 </main>
 <dialog id="dialog">
 <form id="create">
-  <h2>索引を追加</h2>
-  <label>プロジェクト、プラグイン、C++ ファイルまたはフォルダー</label>
-  <div class="pair"><input id="source" placeholder="フォルダーのパスを貼り付け" required><button type="button" id="pick">参照…</button></div>
-  <label for="newLabel">ラベル</label><input id="newLabel" placeholder="例  GameEditor" required>
-  <div class="pair"><button type="button" id="back">キャンセル</button><button class="primary">索引を作成</button></div>
+  <h2 data-text="create"></h2>
+  <label for="source" data-text="source"></label>
+  <div class="pair"><input id="source" data-placeholder="folder" required><button type="button" id="pick" data-text="browse"></button></div>
+  <label for="newLabel" data-text="label"></label><input id="newLabel" data-placeholder="example" required>
+  <div class="pair"><button type="button" id="back" data-text="cancel"></button><button class="primary" data-text="build"></button></div>
 </form>
 </dialog>
 <dialog id="blueprint">
-  <div class="pair"><h2>Blueprint の関数参照</h2><button id="dismiss">閉じる</button></div>
+  <div class="pair"><h2 data-text="nodeTitle"></h2><button id="dismiss" data-text="close"></button></div>
   <form id="inspect">
-    <label for="assetPath">未調理の UE5 アセット</label>
-    <div class="pair"><input required id="assetPath" placeholder="ファイルのパスを貼り付け"><button type="button" id="browse">参照…</button><button class="primary">解析</button></div>
+    <label for="assetPath" data-text="uncooked"></label>
+    <div class="pair"><input required id="assetPath" data-placeholder="paste"><button type="button" id="browse" data-text="browse"></button><button class="primary" data-text="inspect"></button></div>
   </form>
   <p id="summary" role="status"></p>
-  <input id="filter" placeholder="関数名を絞り込み" aria-label="関数名を絞り込み" hidden>
+  <input id="filter" data-placeholder="filter" data-aria="filter" hidden>
   <div id="nodes"></div>
 </dialog>
-<dialog id="busy"><h2>索引を更新中</h2><progress></progress><p id="progress"></p><button id="cancel">中止</button></dialog>
+<dialog id="busy"><h2 data-text="indexing"></h2><progress></progress><p id="progress"></p><button id="cancel" data-text="stop"></button></dialog>
+<script type="application/json" id="messages">/*MESSAGES*/</script>
 <script>/*APP*/</script>
 </body></html>

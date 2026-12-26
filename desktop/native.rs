@@ -44,20 +44,24 @@ pub(super) fn open(url: &str) -> Result<()> {
             wm::SW_SHOWNORMAL,
         )
     };
-    ensure!(
-        result as usize > 32,
-        "関連付けられたアプリを開けませんでした"
-    );
+    ensure!(result as usize > 32, "missingEditor");
     Ok(())
 }
 
 /// Keep the current directory stable while the user chooses a trusted file.
-pub(super) fn pick(kind: &str) -> Option<PathBuf> {
-    let filter = wide(match kind {
-        "database" => "SQLite\0*.db;*.sqlite;*.sqlite3\0All\0*.*\0",
-        "asset" => "Blueprint\0*.uasset\0",
-        _ => "Unreal / C++\0*.uproject;*.uplugin;*.cpp;*.h\0All\0*.*\0",
-    });
+pub(super) fn pick(kind: &str, locale: &str) -> Option<PathBuf> {
+    let all = if locale == "ja" {
+        "すべてのファイル"
+    } else {
+        "All files"
+    };
+    let filter = match kind {
+        "database" => wide(&format!("SQLite\0*.db;*.sqlite;*.sqlite3\0{all}\0*.*\0")),
+        "asset" => wide("Blueprint\0*.uasset\0"),
+        _ => wide(&format!(
+            "Unreal / C++\0*.uproject;*.uplugin;*.cpp;*.h\0{all}\0*.*\0"
+        )),
+    };
     let mut buffer = vec![0u16; 32768];
     let mut options = dialogs::OPENFILENAMEW {
         lStructSize: size_of::<dialogs::OPENFILENAMEW>() as u32,
