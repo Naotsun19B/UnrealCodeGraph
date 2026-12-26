@@ -11,10 +11,22 @@ use tree_sitter::{Node, Parser};
 static ANNOTATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\b(?:(?:UE_DEPRECATED|UCLASS|USTRUCT|UENUM|UFUNCTION|UPROPERTY|",
-        r#"UINTERFACE|GENERATED_BODY)\s*\((?:[^()"\n]|"[^"]*"|\([^()]*\))*\)"#,
-        r"|(?:[A-Z0-9_]+_API|FORCEINLINE)\b)",
+        r"UINTERFACE|UPARAM|UMETA|GENERATED_(?:(?:UCLASS|USTRUCT|[UI]INTERFACE)_)?BODY)",
+        r#"\s*\((?:[^()"\n]|"[^"]*"|\([^()]*\))*\)"#,
+        r"|(?:[A-Z0-9_]+_API|FORCEINLINE|FORCENOINLINE|UE_FORCEINLINE_HINT|",
+        r"UE_LIFETIMEBOUND|PRAGMA_(?:ENABLE|DISABLE)_DEPRECATION_WARNINGS|",
+        r"THIRD_PARTY_INCLUDES_(?:START|END))\b)",
     ))
     .expect("static annotation pattern")
+});
+
+/// Protect directives, comments and quoted text from annotation matching.
+static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?m)^[ \t]*#(?:[^\n]*\\\r?\n)*[^\n]*|//[^\n]*|(?s:/\*.*?\*/)",
+        r#"|"(?:\\.|[^"\\\n])*""#,
+    ))
+    .expect("static C++ text pattern")
 });
 
 /// The parser and per-file evidence are reused between recursive visits.
@@ -173,7 +185,19 @@ pub(crate) fn parser() -> Result<Parser> {
 pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, bool)> {
     let mut masked = source.as_bytes().to_vec();
     let mut attributes = Vec::new();
+    let mut protected = PROTECTED.find_iter(source).peekable();
     for annotation in ANNOTATION.find_iter(source) {
+        while protected
+            .next_if(|span| span.end() <= annotation.start())
+            .is_some()
+        {}
+        if protected
+            .peek()
+            .is_some_and(|span| span.start() <= annotation.start())
+        {
+            continue;
+        }
+
         attributes.push((annotation.start(), annotation.end()));
         for byte in &mut masked[annotation.range()] {
             if *byte != b'\n' && *byte != b'\r' {
@@ -220,6 +244,34 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mask reflection syntax without shifting evidence or erasing the export macro definition.
+    #[test]
+    fn legacy_reflection_and_warning_markers_preserve_evidence() -> Result<()> {
+        let source = concat!(
+            "#define UE_API SAMPLE_API\n",
+            "PRAGMA_DISABLE_DEPRECATION_WARNINGS\n",
+            "class UE_API Example { GENERATED_UCLASS_BODY()\n",
+            "public:\n",
+            "FORCENOINLINE void Run(UPARAM(ref) int& value);\n",
+            "};\n",
+            "PRAGMA_ENABLE_DEPRECATION_WARNINGS\n",
+            "enum class Mode { First UMETA(DisplayName=\"A\"), Second };\n",
+        );
+        let (facts, has_errors) = extract(&mut parser()?, source)?;
+        assert!(!has_errors, "{facts:?}");
+        let method = facts
+            .iter()
+            .find(|fact| fact["name"] == "Example::Run")
+            .unwrap();
+        assert_eq!(method["line"], 5);
+        assert_eq!(method["access"], "public");
+        assert_eq!(method["return"], "void");
+        assert_eq!(method["parameters"], "(UPARAM(ref) int& value)");
+        assert_eq!(method["start"], source.find("void Run").unwrap());
+        assert!(extract(&mut parser()?, "class Broken { void Run(; };")?.1);
+        Ok(())
+    }
 
     #[test]
     fn retains_guards_and_attributes_with_pointer_returns() -> Result<()> {

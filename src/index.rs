@@ -16,6 +16,7 @@ const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS roots(
  label TEXT PRIMARY KEY, root TEXT NOT NULL, engine TEXT, build TEXT, generation INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS syntax_versions(label TEXT PRIMARY KEY, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS files(
  label TEXT,path TEXT,hash TEXT,module TEXT,recovered INTEGER,PRIMARY KEY(label,path));
 CREATE TABLE IF NOT EXISTS facts(label TEXT,path TEXT,name TEXT,kind TEXT,data TEXT);
@@ -25,6 +26,9 @@ CREATE TABLE IF NOT EXISTS units(
 
 /// Each trailing character is one index component, so short names use a prefix too.
 const SUFFIX_DEPTH: usize = 6;
+
+/// Refresh old snapshots once when annotation handling or evidence extraction changes.
+const SYNTAX_REVISION: i64 = 2;
 
 /// SQLite matches expression indexes by spelling. Keep both expressions in sync.
 fn suffix_component(position: usize) -> String {
@@ -186,6 +190,13 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
         owner == root_name && old_engine.as_deref() == engine,
         "index belongs to a different input or engine"
     );
+    let previous_revision = transaction
+        .query_row(
+            "SELECT revision FROM syntax_versions WHERE label=?",
+            [label],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
     let mut stored = transaction
         .prepare("SELECT path,hash FROM files WHERE label=?")?
         .query_map([label], |row| {
@@ -199,7 +210,8 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
         let bytes = fs::read(path)?;
         let hash = blake3::hash(&bytes).to_hex().to_string();
         hashes.insert(path, hash.clone());
-        if stored.remove(path).as_ref() == Some(&hash) {
+        let is_unchanged = stored.remove(path).as_ref() == Some(&hash);
+        if is_unchanged && previous_revision == Some(SYNTAX_REVISION) {
             continue;
         }
         let source =
@@ -256,6 +268,12 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
         [label],
         |row| row.get(0),
     )?;
+    if previous_revision != Some(SYNTAX_REVISION) {
+        transaction.execute(
+            "INSERT OR REPLACE INTO syntax_versions VALUES(?,?)",
+            params![label, SYNTAX_REVISION],
+        )?;
+    }
     index_suffixes(&transaction)?;
     transaction.commit()?;
     Ok(
@@ -424,6 +442,25 @@ pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Legacy snapshots have no revision entry even when their source hashes still match.
+    #[test]
+    fn upgrades_unchanged_sources_once_per_label() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("test.db");
+        let path = directory.path().join("sample.h");
+        fs::write(
+            &path,
+            "struct Entry { GENERATED_USTRUCT_BODY() int value; };",
+        )?;
+        refresh(&database, "sample", &path, None)?;
+        Connection::open(&database)?.execute("DROP TABLE syntax_versions", [])?;
+        let result = refresh(&database, "sample", &path, None)?;
+        assert_eq!(result["changed"], 1);
+        assert_eq!(result["generation"], 2);
+        assert_eq!(refresh(&database, "sample", &path, None)?["changed"], 0);
+        Ok(())
+    }
 
     /// Check the planner and reject suffix collisions without a valid separator.
     #[test]
