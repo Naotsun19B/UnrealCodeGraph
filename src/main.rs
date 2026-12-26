@@ -189,7 +189,9 @@ fn execute(database: &Path, query: &Request) -> Result<Value> {
 fn needs_source(result: &Value) -> bool {
     let fact = &result["matches"][0];
     result["status"] != "candidate"
-        || fact["recovered"] == true
+        || fact["local_recovery"]
+            .as_bool()
+            .unwrap_or(fact["recovered"] == true)
         || matches!(
             fact["kind"].as_str(),
             Some("call" | "dependency" | "macro_member" | "macro_type")

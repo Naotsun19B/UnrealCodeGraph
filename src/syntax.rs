@@ -134,6 +134,9 @@ struct Extractor<'a> {
     /// Original names replace synthetic identifiers in the graph.
     macros: Macros<'a>,
 
+    /// Only files with parser errors need per-declaration recovery information.
+    has_errors: bool,
+
     /// Candidate graph for this file.
     facts: Vec<Value>,
 }
@@ -156,7 +159,14 @@ impl Extractor<'_> {
     }
 
     /// Follow declarator wrappers for pointer and reference returns.
-    fn visit(&mut self, node: Node, owner: &str, conditions: &[String], access: &str) {
+    fn visit(
+        &mut self,
+        node: Node,
+        owner: &str,
+        conditions: &[String],
+        access: &str,
+        has_context_error: bool,
+    ) {
         let original = self.source;
         let text = |part: Node| &original[part.byte_range()];
         let qualified = |name: &str| {
@@ -173,6 +183,19 @@ impl Extractor<'_> {
         let mut evidence = json!({"line":position.row+1,"column":position.column+1,
             "start":node.start_byte(),"end":node.end_byte(),"conditions":conditions,
             "access":access,"resolution":"candidate"});
+        if self.has_errors
+            && matches!(
+                node.kind(),
+                "function_definition"
+                    | "declaration"
+                    | "field_declaration"
+                    | "class_specifier"
+                    | "struct_specifier"
+                    | "enum_specifier"
+            )
+        {
+            evidence["local_recovery"] = json!(node.has_error() || has_context_error);
+        }
         let invocation = self.macros.get(&node.start_byte());
         if let Some(&(name, spelling)) = invocation
             && node.kind() == "field_declaration"
@@ -229,7 +252,7 @@ impl Extractor<'_> {
                             child.kind(),
                             "field_initializer_list" | "compound_statement"
                         ) {
-                            self.visit(child, owner, conditions, access);
+                            self.visit(child, owner, conditions, access, has_context_error);
                         }
                     }
                     return;
@@ -286,8 +309,31 @@ impl Extractor<'_> {
             _ => {}
         }
 
+        // Broken scope headers and loose error tokens can change ownership or visibility.
+        // A complete sibling with an error inside its own body cannot change either.
+        let mut is_uncertain = has_context_error
+            || node.is_error()
+            || node.is_missing()
+            || (node.kind() == "template_declaration" && node.has_error());
         let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
+        for child in node.children(&mut cursor) {
+            if child.is_missing()
+                || child.is_error()
+                || (child.has_error()
+                    && matches!(
+                        child.kind(),
+                        "access_specifier"
+                            | "base_class_clause"
+                            | "type_identifier"
+                            | "namespace_identifier"
+                            | "qualified_identifier"
+                    ))
+            {
+                is_uncertain = true;
+            }
+            if !child.is_named() {
+                continue;
+            }
             if child.kind() == "access_specifier" {
                 visibility = text(child).trim_end_matches(':').into();
             } else if child.kind() == "preproc_else" || child.kind() == "preproc_elif" {
@@ -295,9 +341,9 @@ impl Extractor<'_> {
                 if let Some(predicate) = branch.last_mut() {
                     *predicate = format!("not ({predicate})");
                 }
-                self.visit(child, &scope, &branch, &visibility);
+                self.visit(child, &scope, &branch, &visibility, is_uncertain);
             } else {
-                self.visit(child, &scope, &guard, &visibility);
+                self.visit(child, &scope, &guard, &visibility, is_uncertain);
             }
         }
     }
@@ -342,9 +388,10 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
         masked: &masked,
         attributes,
         macros,
+        has_errors: tree.root_node().has_error(),
         facts: Vec::new(),
     };
-    extractor.visit(tree.root_node(), "", &[], "");
+    extractor.visit(tree.root_node(), "", &[], "", false);
     Ok((extractor.facts, tree.root_node().has_error()))
 }
 

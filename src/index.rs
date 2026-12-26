@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 3;
+const SYNTAX_REVISION: i64 = 4;
 
 /// SQLite matches expression indexes by spelling. Keep both expressions in sync.
 fn suffix_component(position: usize) -> String {

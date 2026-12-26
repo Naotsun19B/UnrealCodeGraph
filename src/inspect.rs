@@ -83,11 +83,12 @@ fn summarize(lookup: &Value, files: &mut Vec<String>) -> Value {
             "module",
             "stale",
             "recovered",
+            "local_recovery",
         ] {
             let value = &fact[key];
             if value.is_null()
                 || value == ""
-                || value == false
+                || (value == false && key != "local_recovery")
                 || value.as_array().is_some_and(Vec::is_empty)
             {
                 continue;

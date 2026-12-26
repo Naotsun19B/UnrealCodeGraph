@@ -126,6 +126,39 @@ fn inspect_batches_declarations_versions_and_call_sites() -> Result<()> {
     Ok(())
 }
 
+/// A malformed body must not discredit an independent sibling in the same file.
+#[test]
+fn isolates_local_recovery_without_suppressing_staleness_or_guards() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("recovery.db");
+    let path = directory.path().join("recover.cpp");
+    fs::write(
+        &path,
+        concat!(
+            "void broken(){ int value = ; }\n",
+            "void valid();\n#ifdef PLATFORM\nvoid guarded();\n#endif\n"
+        ),
+    )?;
+    run(&database, &["index", "sample", path.to_str().unwrap()])?;
+    for (name, has_error, needs_source) in [
+        ("valid", false, false),
+        ("broken", true, true),
+        ("guarded", false, true),
+    ] {
+        let result = run(&database, &["query", "sample", name])?;
+        let fact = &result["matches"][0];
+        assert_eq!(fact["recovered"], true, "{name}");
+        assert_eq!(fact["local_recovery"], has_error, "{name}");
+        assert_eq!(result["fallback"], needs_source, "{name}");
+    }
+    fs::write(&path, "void another();")?;
+    assert_eq!(
+        run(&database, &["query", "sample", "valid"])?["fallback"],
+        true
+    );
+    Ok(())
+}
+
 #[test]
 fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
     let directory = tempfile::tempdir()?;
