@@ -23,20 +23,51 @@ jobs:
           rustup override set stable
           cargo fmt --check
           cargo fetch --locked
-      - name: Verify and extract LLVM development files
+      - name: Download and verify LLVM development archive
+        timeout-minutes: 12
         shell: pwsh
         run: |
           $name = 'clang+llvm-20.1.8-x86_64-pc-windows-msvc'
           $archive = Join-Path $env:RUNNER_TEMP 'llvm.tar.xz'
           $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/clang%2Bllvm-20.1.8-x86_64-pc-windows-msvc.tar.xz'
-          curl.exe --fail --location --retry 3 --output $archive $url
+          curl.exe --fail --location --retry 2 --max-time 200 --connect-timeout 30 --output $archive $url
           if ($LASTEXITCODE) { throw 'LLVM download failed' }
           if ((Get-FileHash $archive).Hash -ne 'f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f') {
             throw 'Unexpected LLVM archive'
           }
-          tar.exe -xf $archive -C $env:RUNNER_TEMP "$name/include" "$name/lib"
-          if ($LASTEXITCODE) { throw 'LLVM extraction failed' }
           "LLVM_ROOT=$(Join-Path $env:RUNNER_TEMP $name)" | Out-File -Encoding utf8 -Append $env:GITHUB_ENV
+      - name: Extract LLVM headers and static libraries
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import sys
+          import tarfile
+
+          archive, root = map(Path, sys.argv[1:])
+          count = 0
+          with tarfile.open(archive, "r|xz") as package:
+              for item in package:
+                  if not item.isfile():
+                      continue
+                  path = item.name.split("/", 1)
+                  if len(path) != 2 or path[0] != root.name:
+                      continue
+                  relative = path[1]
+                  if not (relative.startswith(("include/", "lib/clang/20/include/")) or
+                          relative.startswith(("lib/clang", "lib/LLVM")) and relative.endswith(".lib")):
+                      continue
+                  package.extract(item, root.parent, filter="data")
+                  count += 1
+                  if count % 1000 == 0:
+                      print(f"{count} SDK files", flush=True)
+          for required in ("include/clang/AST/AST.h", "lib/clangAST.lib", "lib/LLVMSupport.lib", "lib/clang/20/include/stddef.h"):
+              if not (root / required).is_file():
+                  raise FileNotFoundError(required)
+          print(f"Extracted {count} SDK files")
+          '@ | python -u - (Join-Path $env:RUNNER_TEMP 'llvm.tar.xz') $env:LLVM_ROOT
+          if ($LASTEXITCODE) { throw 'LLVM extraction failed' }
       - run: cargo clippy --locked --release --all-targets -- -D warnings
       - run: cargo test --locked --release
       - name: Build and smoke-test portable distribution
