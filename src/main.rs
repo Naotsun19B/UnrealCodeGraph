@@ -67,6 +67,10 @@ enum Command {
         /// Advertise only the compact batch tool for investigation sessions.
         #[arg(long)]
         inspect_only: bool,
+
+        /// Send compact declaration spellings with hash-checked overload evidence.
+        #[arg(long)]
+        brief: bool,
     },
 
     /// Run a read-only query.
@@ -138,7 +142,7 @@ enum Request {
 }
 
 /// Return explicit fallback reasons even when the index is absent.
-fn execute(database: &Path, query: &Request) -> Result<Value> {
+fn execute(database: &Path, query: &Request, brief: bool) -> Result<Value> {
     if !database.try_exists()? {
         return Ok(json!({"status":"unverified","fallback":true,"reason":"missing database"}));
     }
@@ -146,7 +150,7 @@ fn execute(database: &Path, query: &Request) -> Result<Value> {
     let mut connection = index::reader(database)?;
     let snapshot = connection.transaction()?;
     let mut result = match query {
-        Request::Inspect { items } => inspect::batch(&snapshot, items)?,
+        Request::Inspect { items } => inspect::batch(&snapshot, items, brief)?,
         Request::Path {
             label,
             source,
@@ -226,8 +230,11 @@ fn main() -> Result<()> {
             flags.extend(arguments);
             unit::analyze(database, &label, &source, &flags)?
         }
-        Command::Mcp { inspect_only } => return mcp::serve(database, inspect_only),
-        Command::Read(query) => execute(database, &query)?,
+        Command::Mcp {
+            inspect_only,
+            brief,
+        } => return mcp::serve(database, inspect_only, brief),
+        Command::Read(query) => execute(database, &query, false)?,
     };
     println!("{}", serde_json::to_string(&result)?);
     Ok(())

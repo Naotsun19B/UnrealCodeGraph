@@ -54,8 +54,58 @@ pub(super) fn is_valid(items: &[Item]) -> bool {
         })
 }
 
+/// Return only the original declaration span. Never use stale or unbounded file content.
+fn verified_signature(fact: &Value) -> Option<String> {
+    if fact["stale"] != false || fact["kind"] != "function" {
+        return None;
+    }
+    let start = usize::try_from(fact["start"].as_u64()?).ok()?;
+    let end = usize::try_from(fact["end"].as_u64()?).ok()?;
+    let source = std::fs::read_to_string(fact["path"].as_str()?).ok()?;
+    if blake3::hash(source.as_bytes()).to_hex().as_str() != fact["hash"].as_str()? {
+        return None;
+    }
+
+    let spelling = source.get(start..end)?;
+    (!spelling.is_empty() && spelling.len() <= MAX_CHARS).then(|| spelling.to_owned())
+}
+
+/// Avoid sending the same signature twice while retaining explicit names and warnings.
+fn compact_signature(row: &mut Value, fact: &Value, is_multiple: bool) {
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    if fact["kind"] != "function" {
+        return;
+    }
+    if is_multiple {
+        let Some(source) = verified_signature(fact) else {
+            return;
+        };
+        fields.insert("source".into(), json!(source));
+    } else {
+        let (Some(result), Some(parameters), Some(qualifiers), Some(name)) = (
+            fact["return"].as_str(),
+            fact["parameters"].as_str(),
+            fact["qualifiers"].as_str(),
+            fact["name"].as_str(),
+        ) else {
+            return;
+        };
+        let signature = format!("{result} {name}{parameters} {qualifiers}");
+        if signature.len() > MAX_CHARS {
+            return;
+        }
+        fields.insert("signature".into(), json!(signature.trim()));
+        fields.remove("name");
+    }
+    for key in ["return", "parameters", "qualifiers"] {
+        fields.remove(key);
+    }
+}
+
 /// Preserve coordinates, ambiguity and verification flags while sharing paths across items.
-fn summarize(lookup: &Value, files: &mut Vec<String>) -> Value {
+fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
     let mut evidence = Vec::new();
     let mut fallback = super::needs_source(lookup);
     for fact in lookup["matches"].as_array().into_iter().flatten() {
@@ -103,6 +153,9 @@ fn summarize(lookup: &Value, files: &mut Vec<String>) -> Value {
         if fact["origin"] != lookup["label"] {
             row["origin"] = fact["origin"].clone();
         }
+        if brief {
+            compact_signature(&mut row, fact, lookup["status"] == "multiple");
+        }
         evidence.push(row);
     }
     json!({"label":lookup["label"],"status":lookup["status"],"fallback":fallback,
@@ -110,7 +163,7 @@ fn summarize(lookup: &Value, files: &mut Vec<String>) -> Value {
 }
 
 /// A missing label or inconclusive result remains visible alongside successful siblings.
-pub(super) fn batch(connection: &Connection, items: &[Item]) -> Result<Value> {
+pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Result<Value> {
     ensure!(is_valid(items), "invalid inspection items");
     let mut files = Vec::new();
     let mut results = Vec::new();
@@ -132,7 +185,7 @@ pub(super) fn batch(connection: &Connection, items: &[Item]) -> Result<Value> {
         };
         let before = index::lookup_scope(connection, &item.label, name, scope)?;
         let Some(label) = &item.against else {
-            let mut summary = summarize(&before, &mut files);
+            let mut summary = summarize(&before, &mut files, brief);
             if item.is_call_search {
                 summary["matching"] = json!("spelling_only");
                 summary["fallback"] = json!(true);
@@ -142,8 +195,8 @@ pub(super) fn batch(connection: &Connection, items: &[Item]) -> Result<Value> {
         };
         let after = index::lookup_scope(connection, label, &item.name, scope)?;
         let comparison = index::compare_evidence(before, after);
-        let left = summarize(&comparison["before"], &mut files);
-        let right = summarize(&comparison["after"], &mut files);
+        let left = summarize(&comparison["before"], &mut files, brief);
+        let right = summarize(&comparison["after"], &mut files, brief);
         let needs_source = left["fallback"] == true
             || right["fallback"] == true
             || comparison["changes"].is_null();
@@ -154,4 +207,36 @@ pub(super) fn batch(connection: &Connection, items: &[Item]) -> Result<Value> {
     }
     let needs_source = results.iter().any(|result| result["fallback"] == true);
     Ok(json!({"basis":"syntax","files":files,"results":results,"fallback":needs_source}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compact evidence must keep both overloads and never read changed source into replies.
+    #[test]
+    fn brief_overloads_retain_the_original_spelling_and_warning() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("input.h");
+        let database = directory.path().join("test.db");
+        std::fs::write(&path, "int send(int); int send(double); void run();")?;
+        index::refresh(&database, "sample", &path, None)?;
+        let connection = index::reader(&database)?;
+        let items = ["send", "run"].map(|name| Item {
+            name: name.to_owned(),
+            label: "sample".to_owned(),
+            against: None,
+            is_call_search: false,
+        });
+        let output = batch(&connection, &items, true)?;
+        let results = &output["results"];
+        assert_eq!(results[0]["fallback"], true);
+        assert_eq!(results[0]["matches"][1]["source"], "int send(double)");
+        assert_eq!(results[1]["matches"][0]["signature"], "void run()");
+        std::fs::write(&path, "void changed();")?;
+        let stale = batch(&connection, &items, true)?;
+        assert_eq!(stale["results"][0]["status"], "stale");
+        assert!(stale["results"][0]["matches"][0].get("source").is_none());
+        Ok(())
+    }
 }

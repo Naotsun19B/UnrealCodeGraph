@@ -89,7 +89,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 /// Handle one request. Notifications never produce output.
-fn dispatch(database: &Path, request: &Value, inspect_only: bool) -> Option<Value> {
+fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -> Option<Value> {
     let id = &request["id"];
     let Some(method) = request["method"]
         .as_str()
@@ -107,7 +107,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool) -> Option<Valu
                 "name":"inspect",
                 "description":concat!("Batch declarations by label and name. Set against to a ",
                     "second label or calls=true for untyped call candidates. File indexes ",
-                    "start at zero. Check source on fallback."),
+                    "start at zero. Check source on fallback, using included source if sufficient."),
                 "annotations":{"readOnlyHint":true},
                 "inputSchema":{"type":"object","required":["items"],"additionalProperties":false,
                     "properties":{"items":{"type":"array","minItems":1,"maxItems":inspect::MAX_ITEMS,
@@ -154,7 +154,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool) -> Option<Valu
             {
                 return Some(error(id, -32602, "Invalid inspection items"));
             }
-            match execute(database, &query) {
+            match execute(database, &query, brief) {
                 Ok(output) if is_inspect => {
                     json!({"content":[{"type":"text","text":output.to_string()}]})
                 }
@@ -173,11 +173,11 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool) -> Option<Valu
 }
 
 /// Flush each response immediately so a client can issue the next request.
-pub(super) fn serve(database: &Path, inspect_only: bool) -> Result<()> {
+pub(super) fn serve(database: &Path, inspect_only: bool, brief: bool) -> Result<()> {
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let response = match serde_json::from_str(&line?) {
-            Ok(request) => dispatch(database, &request, inspect_only),
+            Ok(request) => dispatch(database, &request, inspect_only, brief),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(response) = response {
