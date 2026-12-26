@@ -18,6 +18,12 @@ const SIDES: [&str; 2] = ["before", "after"];
 /// Source paths may repeat across overloads and calls.
 const PATH: &str = "path";
 
+/// Offer a valid retry without reflecting arbitrary input back into the model.
+const INSPECT_HINT: &str = concat!(
+    r#"Use {"items":[{"label":"game","name":"Type::Method"}]}. "#,
+    "Replace both values. Optionally add against or calls, never both."
+);
+
 /// Provide an absolute executable and database so client working directories are irrelevant.
 pub(super) fn configuration(database: &Path, brief: bool) -> Result<Value> {
     let command = json!(std::env::current_exe()?);
@@ -161,10 +167,18 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
         }
         "tools/call" => {
             let parameters = &request["params"];
-            let Some(mut arguments) = parameters["arguments"].as_object().cloned() else {
-                return Some(error(id, -32602, "Missing arguments"));
-            };
             let is_inspect = parameters["name"] == "inspect";
+            let Some(mut arguments) = parameters["arguments"].as_object().cloned() else {
+                return Some(error(
+                    id,
+                    -32602,
+                    if is_inspect {
+                        INSPECT_HINT
+                    } else {
+                        "Missing arguments"
+                    },
+                ));
+            };
             if arguments.contains_key("tool")
                 || (inspect_only && !is_inspect)
                 || !is_inspect
@@ -176,12 +190,20 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
             }
             arguments.insert("tool".into(), parameters["name"].clone());
             let Ok(query) = serde_json::from_value::<Request>(Value::Object(arguments)) else {
-                return Some(error(id, -32602, "Unknown tool or invalid arguments"));
+                return Some(error(
+                    id,
+                    -32602,
+                    if is_inspect {
+                        INSPECT_HINT
+                    } else {
+                        "Unknown tool or invalid arguments"
+                    },
+                ));
             };
             if let Request::Inspect { items } = &query
                 && !inspect::is_valid(items)
             {
-                return Some(error(id, -32602, "Invalid inspection items"));
+                return Some(error(id, -32602, INSPECT_HINT));
             }
             match execute(database, &query, brief) {
                 Ok(output) if is_inspect => {
@@ -220,6 +242,23 @@ pub(super) fn serve(database: &Path, inspect_only: bool, brief: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Missing and misspelled arguments must fail with the same actionable retry contract.
+    #[test]
+    fn inspect_errors_offer_valid_arguments_without_echoing_input() {
+        for arguments in [
+            Value::Null,
+            json!({}),
+            json!({"items":[{"label":"game","symbol":"wrong"}]}),
+            json!({"items":[{"label":"game","name":"Run","against":"other","calls":true}]}),
+        ] {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"inspect","arguments":arguments}});
+            let reply = dispatch(Path::new("missing.db"), &request, true, true).unwrap();
+            assert_eq!(reply["error"]["code"], -32602);
+            assert_eq!(reply["error"]["message"], INSPECT_HINT);
+        }
+    }
 
     /// Preserve distinct overloads, guards and warnings when paths are shared.
     #[test]
