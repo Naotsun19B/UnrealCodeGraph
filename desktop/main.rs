@@ -426,7 +426,7 @@ impl Browser {
             self.control(Id::Location).set(field(fact, "path"));
             self.control(Id::Copy).enable(true);
             self.control(Id::Source)
-                .set(&model::preview(fact).unwrap_or_else(|error| format!("{error:#}")));
+                .show_excerpt(&model::preview(fact).unwrap_or_else(|error| format!("{error:#}")));
         }
     }
 
@@ -590,6 +590,15 @@ mod tests {
         std::fs::write(&path, "void Render();\nvoid Draw(){Render();}")?;
         let mut browser = Browser::new(directory.path().join("demo.db"))?;
         assert!(browser.control(Id::Source).has_layout());
+        let pane = browser.control(Id::Source);
+        pane.show_excerpt(&format!(
+            "{}> target\r\n{}",
+            " before\r\n".repeat(12),
+            " after\r\n".repeat(50)
+        ));
+        assert_eq!(pane.first_line(), 9);
+        pane.show_excerpt("> start");
+        assert_eq!(pane.first_line(), 0);
         finish(&mut browser);
         browser.control(Id::Input).set(path.to_str().unwrap());
         browser.control(Id::NewLabel).set("sample");

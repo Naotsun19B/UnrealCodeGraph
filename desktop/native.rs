@@ -406,6 +406,33 @@ impl Window {
         }
     }
 
+    /// Keep the marked line visible while retaining scrollable context above it.
+    pub(super) fn show_excerpt(self, text: &str) {
+        /// Number of preceding lines visible above the match.
+        const LEADING_LINES: usize = 3;
+
+        self.set(text);
+        if let Some(target) = text.lines().position(|line| line.starts_with('>')) {
+            // SAFETY: The multiline edit takes numeric scroll distances.
+            unsafe {
+                let first = wm::SendMessageW(self.0, controls::EM_GETFIRSTVISIBLELINE, 0, 0);
+                wm::SendMessageW(
+                    self.0,
+                    controls::EM_LINESCROLL,
+                    0,
+                    target.saturating_sub(LEADING_LINES) as isize - first,
+                );
+            }
+        }
+    }
+
+    /// Read the scroll position for the native preview test.
+    #[cfg(test)]
+    pub(super) fn first_line(self) -> isize {
+        // SAFETY: This query takes no pointers.
+        unsafe { wm::SendMessageW(self.0, controls::EM_GETFIRSTVISIBLELINE, 0, 0) }
+    }
+
     /// Toggle commands while the worker owns a snapshot.
     pub(super) fn enable(self, is_enabled: bool) {
         // SAFETY: Only child controls are enabled or disabled.
