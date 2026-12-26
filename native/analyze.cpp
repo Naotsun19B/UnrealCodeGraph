@@ -2,6 +2,7 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/ASTUnit.h>
+#include <clang/Index/USRGeneration.h>
 #include <clang/Lex/Lexer.h>
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/JSON.h>
@@ -104,8 +105,38 @@ namespace
 			if (callee && callee->getLocation().isValid())
 			{
 				edge["target"] = record(callee);
+				Array arguments;
+				for (const auto* argument : call->arguments())
+				{
+					arguments.push_back(origin(argument));
+				}
+				edge["arguments"] = std::move(arguments);
 			}
 			calls.push_back(std::move(edge));
+			return true;
+		}
+
+		// Retain direct returns without inferring control flow.
+		bool VisitReturnStmt(const ReturnStmt* statement)
+		{
+			if (statement->getRetValue())
+			{
+				transfer(statement->getReturnLoc(), statement->getRetValue(), "return");
+			}
+			return true;
+		}
+
+		// A write through a reference may reach the original argument.
+		bool VisitBinaryOperator(const BinaryOperator* operation)
+		{
+			if (operation->getOpcode() == BO_Assign)
+			{
+				const auto* parameter = formal(operation->getLHS());
+				if (parameter && parameter->getType()->isLValueReferenceType())
+				{
+					transfer(operation->getOperatorLoc(), operation->getRHS(), parameter->getFunctionScopeIndex());
+				}
+			}
 			return true;
 		}
 
@@ -116,7 +147,47 @@ namespace
 		// Syntactic call sites with optional direct targets.
 		Array calls;
 
+		// Direct assignments and returns, including unresolved expressions.
+		Array transfers;
+
 	private:
+		// Exclude captured parameters of outer functions.
+		const ParmVarDecl* formal(const Expr* expression) const
+		{
+			const auto* reference = llvm::dyn_cast<DeclRefExpr>(expression->IgnoreParenImpCasts());
+			const auto* parameter = reference ? llvm::dyn_cast<ParmVarDecl>(reference->getDecl()) : nullptr;
+			return parameter && parameter->getDeclContext() == caller ? parameter : nullptr;
+		}
+
+		// Preserve only immediate dependencies, never guess through arbitrary expressions.
+		Object origin(const Expr* expression)
+		{
+			if (const auto* parameter = formal(expression))
+			{
+				return Object{{"parameter", parameter->getFunctionScopeIndex()}};
+			}
+
+			if (const auto* nested = llvm::dyn_cast<CallExpr>(expression->IgnoreParenImpCasts()))
+			{
+				return Object{{"call", evidence(nested->getExprLoc())}};
+			}
+			return Object{{"unresolved", true}};
+		}
+
+		// Record evidence only within the requested translation unit.
+		void transfer(const SourceLocation position, const Expr* expression, llvm::json::Value destination)
+		{
+			if (caller && manager.isWrittenInMainFile(manager.getExpansionLoc(position)))
+			{
+				transfers.push_back(Object{
+					{"caller", record(caller)},
+					{"location", evidence(position)},
+					{"from", origin(expression)},
+					{"to", std::move(destination)}
+				});
+			}
+		}
+
 		// Capture expansion and spelling separately for macro diagnostics.
 		Object evidence(const SourceLocation position) const
 		{
@@ -143,6 +214,23 @@ namespace
 					{"canonical", type.getCanonicalType().getAsString()},
 					{"location", evidence(function->getLocation())}
 				};
+				llvm::SmallString<128> identity;
+				if (!index::generateUSRForDecl(function, identity))
+				{
+					symbol["usr"] = identity.str().str();
+					symbol["external"] = function->isExternallyVisible();
+				}
+
+				if (const auto* method = llvm::dyn_cast<CXXMethodDecl>(function))
+				{
+					Array overrides;
+					for (const auto* base : method->overridden_methods())
+					{
+						overrides.push_back(base->getQualifiedNameAsString());
+					}
+					symbol["overrides"] = std::move(overrides);
+				}
+
 				if (const auto* definition = function->getDefinition())
 				{
 					symbol["definition"] = evidence(definition->getLocation());
@@ -211,6 +299,7 @@ rust::String analyze(const rust::Str path, const rust::Str source, const rust::S
 		graph.TraverseDecl(unit->getASTContext().getTranslationUnitDecl());
 		result["declarations"] = std::move(graph.functions);
 		result["calls"] = std::move(graph.calls);
+		result["transfers"] = std::move(graph.transfers);
 	}
 	result["diagnostics"] = std::move(diagnostics.entries);
 	std::string output;

@@ -106,6 +106,30 @@ enum Command {
 #[derive(Subcommand, Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    /// Inspect analyzed symbols, impact, flow or overrides.
+    Explore {
+        /// Project label.
+        label: String,
+
+        /// Investigation mode.
+        mode: String,
+
+        /// Qualified symbol.
+        name: String,
+    },
+
+    /// Find a path across analyzed translation units.
+    Trace {
+        /// Project label.
+        label: String,
+
+        /// Starting function.
+        from: String,
+
+        /// Destination function.
+        to: String,
+    },
+
     /// Inspect declarations, call sites or version changes. Pass one JSON object per item.
     Inspect {
         /// Each object takes label, name and optionally against or calls.
@@ -174,6 +198,10 @@ fn execute(database: &Path, query: &Request, brief: bool) -> Result<Value> {
     let mut connection = index::reader(database)?;
     let snapshot = connection.transaction()?;
     let mut result = match query {
+        Request::Explore { label, mode, name } => {
+            ucg::project::explore(&snapshot, label, mode, name)?
+        }
+        Request::Trace { label, from, to } => ucg::project::trace(&snapshot, label, from, to)?,
         Request::Inspect { items } => inspect::batch(&snapshot, items, brief)?,
         Request::Path {
             label,
@@ -195,7 +223,9 @@ fn execute(database: &Path, query: &Request, brief: bool) -> Result<Value> {
     };
     snapshot.commit()?;
     let fallback = match query {
-        Request::Inspect { .. } => return Ok(result),
+        Request::Inspect { .. } | Request::Trace { .. } | Request::Explore { .. } => {
+            return Ok(result);
+        }
         Request::Query { .. } => needs_source(&result),
         Request::Compare { .. } => {
             result["changes"].is_null()

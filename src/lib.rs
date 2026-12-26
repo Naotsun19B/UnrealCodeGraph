@@ -2,6 +2,7 @@
 
 pub mod graph;
 pub mod index;
+pub mod project;
 pub mod semantic;
 mod syntax;
 pub mod unit;

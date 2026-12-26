@@ -255,7 +255,7 @@ fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
         .map(serde_json::from_str)
         .collect::<serde_json::Result<_>>()?;
     assert_eq!(responses.len(), 6);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 7);
     for (response, expected) in responses[2..5].iter().zip([query, comparison, missing]) {
         assert_eq!(response["result"]["structuredContent"], expected);
         let text = response["result"]["content"][0]["text"].as_str().unwrap();
