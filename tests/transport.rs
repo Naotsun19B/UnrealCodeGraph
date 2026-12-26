@@ -57,6 +57,75 @@ fn cached_path_has_call_locations_and_expires_after_edit() -> Result<()> {
     Ok(())
 }
 
+/// Compare the focused CLI and one-tool MCP mode, including stale and incomplete evidence.
+#[test]
+fn inspect_batches_declarations_versions_and_call_sites() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("batch.db");
+    let path = directory.path().join("test.cpp");
+    fs::write(
+        &path,
+        format!("int get(); void run(){{ {} }}", "get();".repeat(10)),
+    )?;
+    run(&database, &["index", "current", path.to_str().unwrap()])?;
+    let other = directory.path().join("other.h");
+    fs::write(&other, "float get();")?;
+    run(&database, &["index", "next", other.to_str().unwrap()])?;
+    let items = [
+        json!({"label":"current","name":"get"}),
+        json!({"label":"current","name":"get","calls":true}),
+        json!({"label":"current","name":"get","against":"next"}),
+        json!({"label":"absent","name":"get"}),
+    ];
+    let arguments = items.each_ref().map(Value::to_string);
+    let mut flags = vec!["inspect"];
+    flags.extend(arguments.iter().map(String::as_str));
+    let expected = run(&database, &flags)?;
+    let results = &expected["results"];
+    assert_eq!(results[0]["fallback"], false);
+    assert_eq!(results[1]["status"], "truncated");
+    assert_eq!(results[1]["matches"][0]["caller"], "run");
+    assert_eq!(results[1]["fallback"], true);
+    assert_eq!(results[2]["changes"], json!(["return"]));
+    assert_eq!(results[3]["status"], "unverified");
+    assert_eq!(expected["files"].as_array().unwrap().len(), 2);
+
+    let mut child = command(&database)
+        .args(["mcp", "--inspect-only"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    for params in [
+        json!({"name":"inspect","arguments":{"items":items}}),
+        json!({"name":"inspect","arguments":{"items":[]}}),
+        json!({"name":"query","arguments":{"label":"current","name":"get"}}),
+        json!({"name":"inspect","arguments":{"items":vec![&items[0];13]}}),
+    ] {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params});
+        writeln!(input, "{request}")?;
+    }
+    drop(input);
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    let replies = String::from_utf8(output.stdout)?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(replies.len(), 4);
+    assert!(replies[0]["result"].get("structuredContent").is_none());
+    let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text)?, expected);
+    assert!(
+        replies[1..]
+            .iter()
+            .all(|reply| reply["error"]["code"] == -32602)
+    );
+    fs::write(&path, "int changed();")?;
+    assert_eq!(run(&database, &flags)?["results"][0]["status"], "stale");
+    Ok(())
+}
+
 #[test]
 fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -126,7 +195,7 @@ fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
         .map(serde_json::from_str)
         .collect::<serde_json::Result<_>>()?;
     assert_eq!(responses.len(), 6);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 5);
     for (response, expected) in responses[2..5].iter().zip([query, comparison, missing]) {
         assert_eq!(response["result"]["structuredContent"], expected);
         let text = response["result"]["content"][0]["text"].as_str().unwrap();

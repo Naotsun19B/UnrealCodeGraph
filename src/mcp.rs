@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use super::{Request, execute};
+use super::{Request, execute, inspect};
 
 /// Supported initialization protocol.
 const PROTOCOL: &str = "2025-06-18";
@@ -89,7 +89,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 /// Handle one request. Notifications never produce output.
-fn dispatch(database: &Path, request: &Value) -> Option<Value> {
+fn dispatch(database: &Path, request: &Value, inspect_only: bool) -> Option<Value> {
     let id = &request["id"];
     let Some(method) = request["method"]
         .as_str()
@@ -102,22 +102,46 @@ fn dispatch(database: &Path, request: &Value) -> Option<Value> {
         "initialize" => json!({"protocolVersion":PROTOCOL,"capabilities":{"tools":{}},
             "serverInfo":{"name":"UnrealCodeGraph","version":env!("CARGO_PKG_VERSION")}}),
         "ping" => json!({}),
-        "tools/list" => json!({"tools":[
+        "tools/list" => {
+            let mut tools = vec![json!({
+                "name":"inspect",
+                "description":concat!("Batch declarations by label and name. Set against to a ",
+                    "second label or calls=true for call sites. Results in order, file indexes ",
+                    "start at zero. Check source on fallback."),
+                "annotations":{"readOnlyHint":true},
+                "inputSchema":{"type":"object","required":["items"],"additionalProperties":false,
+                    "properties":{"items":{"type":"array","minItems":1,"maxItems":inspect::MAX_ITEMS,
+                        "items":{"type":"object","required":["label","name"],
+                            "additionalProperties":false,"properties":{
+                                "label":{"type":"string","minLength":1},
+                                "name":{"type":"string","minLength":1},
+                                "against":{"type":"string","minLength":1},
+                                "calls":{"type":"boolean"}
+                            }}}}}
+            })];
+            if !inspect_only {
+                tools.extend([
             tool("query","Find indexed C++ evidence by label and qualified name",&["label","name"]),
             tool("compare","Compare two labels for one qualified method",&["left","right","name"]),
             tool("unit","Read an analyzed source using its configuration fingerprint",&["label","source","configuration"]),
             tool("path","Static reachability between qualified names or #IDs in one translation unit",
                 &["label","source","configuration","from","to"])
-        ]}),
+                ]);
+            }
+            json!({"tools":tools})
+        }
         "tools/call" => {
             let parameters = &request["params"];
             let Some(mut arguments) = parameters["arguments"].as_object().cloned() else {
                 return Some(error(id, -32602, "Missing arguments"));
             };
+            let is_inspect = parameters["name"] == "inspect";
             if arguments.contains_key("tool")
-                || arguments
-                    .values()
-                    .any(|value| value.as_str().is_none_or(str::is_empty))
+                || (inspect_only && !is_inspect)
+                || !is_inspect
+                    && arguments
+                        .values()
+                        .any(|value| value.as_str().is_none_or(str::is_empty))
             {
                 return Some(error(id, -32602, "Invalid arguments"));
             }
@@ -125,7 +149,15 @@ fn dispatch(database: &Path, request: &Value) -> Option<Value> {
             let Ok(query) = serde_json::from_value::<Request>(Value::Object(arguments)) else {
                 return Some(error(id, -32602, "Unknown tool or invalid arguments"));
             };
+            if let Request::Inspect { items } = &query
+                && !inspect::is_valid(items)
+            {
+                return Some(error(id, -32602, "Invalid inspection items"));
+            }
             match execute(database, &query) {
+                Ok(output) if is_inspect => {
+                    json!({"content":[{"type":"text","text":output.to_string()}]})
+                }
                 Ok(output) => {
                     let text = model_text(&query, &output);
                     json!({"content":[{"type":"text","text":text}],"structuredContent":output})
@@ -141,11 +173,11 @@ fn dispatch(database: &Path, request: &Value) -> Option<Value> {
 }
 
 /// Flush each response immediately so a client can issue the next request.
-pub(super) fn serve(database: &Path) -> Result<()> {
+pub(super) fn serve(database: &Path, inspect_only: bool) -> Result<()> {
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let response = match serde_json::from_str(&line?) {
-            Ok(request) => dispatch(database, &request),
+            Ok(request) => dispatch(database, &request, inspect_only),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(response) = response {

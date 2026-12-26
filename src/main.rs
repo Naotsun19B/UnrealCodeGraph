@@ -1,5 +1,6 @@
 //! Local command line and newline-delimited MCP transport.
 
+mod inspect;
 mod mcp;
 
 use std::path::{Path, PathBuf};
@@ -62,7 +63,11 @@ enum Command {
     },
 
     /// Start a read-only stdio MCP server.
-    Mcp,
+    Mcp {
+        /// Advertise only the compact batch tool for investigation sessions.
+        #[arg(long)]
+        inspect_only: bool,
+    },
 
     /// Run a read-only query.
     #[command(flatten)]
@@ -73,6 +78,13 @@ enum Command {
 #[derive(Subcommand, Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    /// Inspect declarations, call sites or version changes. Pass one JSON object per item.
+    Inspect {
+        /// Each object takes label, name and optionally against or calls.
+        #[arg(required = true)]
+        items: Vec<inspect::Item>,
+    },
+
     /// Find declarations, calls and dependencies by name.
     Query {
         /// Engine or project label.
@@ -134,6 +146,7 @@ fn execute(database: &Path, query: &Request) -> Result<Value> {
     let mut connection = index::reader(database)?;
     let snapshot = connection.transaction()?;
     let mut result = match query {
+        Request::Inspect { items } => inspect::batch(&snapshot, items)?,
         Request::Path {
             label,
             source,
@@ -154,6 +167,7 @@ fn execute(database: &Path, query: &Request) -> Result<Value> {
     };
     snapshot.commit()?;
     let fallback = match query {
+        Request::Inspect { .. } => return Ok(result),
         Request::Query { .. } => needs_source(&result),
         Request::Compare { .. } => {
             result["changes"].is_null()
@@ -207,7 +221,7 @@ fn main() -> Result<()> {
             flags.extend(arguments);
             unit::analyze(database, &label, &source, &flags)?
         }
-        Command::Mcp => return mcp::serve(database),
+        Command::Mcp { inspect_only } => return mcp::serve(database, inspect_only),
         Command::Read(query) => execute(database, &query)?,
     };
     println!("{}", serde_json::to_string(&result)?);

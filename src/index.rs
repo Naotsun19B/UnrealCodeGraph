@@ -284,6 +284,32 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
 
 /// Return evidence for exact names or qualified suffixes. Absence never proves removal.
 pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value> {
+    lookup_scope(connection, label, name, Scope::All)
+}
+
+/// Limit focused results before loading files and computing freshness.
+const MATCH_LIMIT: usize = 8;
+
+/// Only the detailed query returns unrestricted mixed evidence.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Scope {
+    /// Complete legacy query.
+    All,
+
+    /// Declaration evidence without uses.
+    Declarations,
+
+    /// Syntactic call sites, with no claim of type resolution.
+    Calls,
+}
+
+/// Read one scope within the caller's consistent snapshot.
+pub fn lookup_scope(
+    connection: &Connection,
+    label: &str,
+    name: &str,
+    scope: Scope,
+) -> Result<Value> {
     let metadata = connection
         .query_row(
             "SELECT generation,build,engine FROM roots WHERE label=?",
@@ -302,7 +328,7 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
             json!({"label":label,"status":"unverified","reason":"missing index","matches":[]}),
         );
     };
-    let mut statement = connection.prepare(&lookup_sql(name))?;
+    let mut statement = connection.prepare(&lookup_sql(name, scope))?;
     let mut rows = statement.query(params![label, engine, name])?;
     let mut matches = Vec::new();
     let mut freshness = BTreeMap::new();
@@ -321,7 +347,13 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
         fact["stale"] = json!(!*fresh);
         matches.push(fact);
     }
-    let status = if matches.is_empty() {
+    let is_truncated = scope != Scope::All && matches.len() > MATCH_LIMIT;
+    if is_truncated {
+        matches.truncate(MATCH_LIMIT);
+    }
+    let status = if is_truncated {
+        "truncated"
+    } else if matches.is_empty() {
         "not_found_in_scope"
     } else if matches.iter().any(|fact| fact["stale"] == true) {
         "stale"
@@ -342,12 +374,23 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
 }
 
 /// Filter by an indexed suffix before checking the full spelling and separator boundaries.
-fn lookup_sql(name: &str) -> String {
+fn lookup_sql(name: &str, scope: Scope) -> String {
     let mut filters = String::new();
     for position in 1..=name.chars().take(SUFFIX_DEPTH).count() {
         let component = suffix_component(position);
         filters.push_str(&format!(" AND {component}=substr(?3,-{position},1)"));
     }
+    let limit = match scope {
+        Scope::All => String::new(),
+        Scope::Declarations | Scope::Calls => {
+            filters.push_str(if scope == Scope::Calls {
+                " AND facts.kind='call'"
+            } else {
+                " AND facts.kind IN ('type','field','function')"
+            });
+            format!(" LIMIT {}", MATCH_LIMIT + 1)
+        }
+    };
     format!(
         "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label
          FROM facts JOIN files USING(label,path)
@@ -355,7 +398,7 @@ fn lookup_sql(name: &str) -> String {
          AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
            OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
              OR substr(facts.name,-length(?3)-2)='->'||?3)))
-         ORDER BY files.label,files.path,facts.rowid"
+         ORDER BY files.label,files.path,facts.rowid{limit}"
     )
 }
 
@@ -423,6 +466,11 @@ fn overloads(before: &Value, after: &Value) -> Vec<Value> {
 pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> Result<Value> {
     let before = lookup(connection, left, name)?;
     let after = lookup(connection, right, name)?;
+    Ok(compare_evidence(before, after))
+}
+
+/// Share pairing and ambiguity rules with focused version comparisons.
+pub fn compare_evidence(before: Value, after: Value) -> Value {
     let first = &before["matches"][0];
     let second = &after["matches"][0];
     let comparable = before["status"] == "candidate"
@@ -436,7 +484,7 @@ pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> 
         Value::Null
     };
     let pairs = overloads(&before, &after);
-    Ok(json!({"before":before,"after":after,"changes":changes,"pairs":pairs,"basis":"syntax"}))
+    json!({"before":before,"after":after,"changes":changes,"pairs":pairs,"basis":"syntax"})
 }
 
 #[cfg(test)]
@@ -479,7 +527,7 @@ mod tests {
             let result = lookup(&connection, "test", name)?;
             assert_eq!(result["matches"].as_array().unwrap().len(), count, "{name}");
         }
-        let sql = format!("EXPLAIN QUERY PLAN {}", lookup_sql("prefixX"));
+        let sql = format!("EXPLAIN QUERY PLAN {}", lookup_sql("prefixX", Scope::All));
         let mut statement = connection.prepare(&sql)?;
         let plan = statement
             .query_map(params!["test", Option::<String>::None, "prefixX"], |row| {
