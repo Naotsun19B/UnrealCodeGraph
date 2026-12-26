@@ -1,4 +1,4 @@
-//! Workspace commands independent of the native message loop.
+//! Workspace commands independent of the browser transport.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

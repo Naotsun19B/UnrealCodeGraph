@@ -6,18 +6,28 @@ to a local index. Results include source locations and indicate when to check th
 
 ## Desktop browser
 
-Extract the ZIP and double-click `bin/ucg-desktop.exe`. The Windows desktop UI
-currently uses Japanese labels. It shares the same SQLite format as the CLI.
+Extract the ZIP and double-click `bin/ucg-desktop.exe`. The embedded Japanese
+interface opens in your default browser on a random IPv4 loopback port. No web
+runtime installation or external service is required. Keep the private session URL
+to yourself. **終了** stops the local process. Idle sessions expire after four minutes.
 
 1. Choose **DB を開く** to open an existing trusted database. For a new workspace,
-   use **参照…** to select a project, plugin or C++ file, or paste a folder path.
-2. Set a unique label and choose **追加**. The default workspace is
+   choose **索引を追加** and **参照…** to select a project, plugin or C++ file, or paste a folder path.
+2. Set a unique label and choose **索引を作成**. The default workspace is
    `%USERPROFILE%\.unrealcodegraph\workspace.db`. Choose **中止** to cancel indexing.
 3. Select a label, enter a symbol or qualified suffix and press Enter.
    Choose **宣言** for declarations, **呼び出し** for spelling-only call sites,
    **関連箇所** for related evidence or **比較** with a second label for differences.
 4. Select a result for a numbered source excerpt. **パスをコピー** copies its path.
-   After edits use **索引を更新**. Changed files are never shown as current evidence.
+   After edits use **更新**. Changed files are never shown as current evidence.
+5. In declaration mode, select a graph node to inspect the call site or its arrow
+   to search again. Incoming edges match by spelling. Outgoing edges use indexed
+   definition files and caller names. Overloads may overlap. These are syntax
+   candidates, limited to eight per direction, not runtime targets.
+6. **エディターで開く** requests a file and line via VS Code or JetBrains Rider
+   (requires the corresponding URL handler). The last 30 distinct searches per
+   database are saved locally under `%USERPROFILE%\.unrealcodegraph`. Use **消去**
+   to clear the current database's history.
 
 To open a CLI workspace directly, run `ucg-desktop.exe --db C:\Work\game.db`.
 The browser searches up to eight candidates per label. Use a more specific

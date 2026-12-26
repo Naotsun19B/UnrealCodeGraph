@@ -1,0 +1,393 @@
+//! Workspace state shared by browser requests within a single process.
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+
+use super::{
+    model::{self, Action, Update},
+    native,
+};
+use ucg::index::{self, Scope};
+
+/// Search history is per database and never stored in the shared index.
+const HISTORY_LIMIT: usize = 30;
+
+/// Only results from the current query can be opened in another application.
+pub(super) struct Session {
+    /// Current local index.
+    database: PathBuf,
+
+    /// Private history location.
+    directory: PathBuf,
+
+    /// Most recent query and graph evidence.
+    facts: Vec<Value>,
+
+    /// Reject late preview commands from older searches.
+    generation: u64,
+
+    /// Cancellation checked at index transaction checkpoints.
+    cancel: Arc<AtomicBool>,
+
+    /// Indexing progress channel.
+    worker: Option<Receiver<Update>>,
+
+    /// Most recent checkpoint.
+    progress: String,
+
+    /// Last authenticated activity.
+    pub(super) last: Instant,
+
+    /// Explicit shutdown requested by the user.
+    closed: bool,
+}
+
+impl Session {
+    /// Start with no authority to launch an editor until a search returns evidence.
+    pub(super) fn new(database: PathBuf, directory: PathBuf) -> Self {
+        Self {
+            database,
+            directory,
+            facts: Vec::new(),
+            generation: 0,
+            cancel: Arc::default(),
+            worker: None,
+            progress: String::new(),
+            last: Instant::now(),
+            closed: false,
+        }
+    }
+
+    /// Do not abandon a transaction while a background job is running.
+    pub(super) fn active(&self, idle: Duration) -> bool {
+        !self.closed
+            && (self.last.elapsed() < idle
+                || self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|_| self.last.elapsed() < idle * 4))
+    }
+
+    /// Derive a private history file from the workspace path.
+    fn history_path(&self) -> PathBuf {
+        let key = blake3::hash(self.database.to_string_lossy().as_bytes());
+        self.directory
+            .join(format!("history-{}.json", key.to_hex()))
+    }
+
+    /// Missing history is normal for new databases.
+    fn history(&self) -> Result<Vec<Value>> {
+        let path = self.history_path();
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
+    /// Save distinct queries with their original comparison target.
+    fn remember(&self, item: Value) -> Result<Vec<Value>> {
+        let mut entries = self.history()?;
+        entries.retain(|entry| entry != &item);
+        entries.insert(0, item);
+        entries.truncate(HISTORY_LIMIT);
+        std::fs::write(self.history_path(), serde_json::to_vec(&entries)?)?;
+        Ok(entries)
+    }
+
+    /// Run short read operations synchronously on the loopback thread.
+    fn execute(&self, action: Action) -> Result<Update> {
+        let (sender, _receiver) = mpsc::channel();
+        model::run(&self.database, action, &self.cancel, &sender)
+    }
+
+    /// List available labels and return the workspace identity.
+    fn roots(&self, selected: &str) -> Result<Value> {
+        let Update::Roots(labels, _) = self.execute(Action::Open)? else {
+            bail!("missing roots")
+        };
+        Ok(
+            json!({"labels":labels,"selected":selected,"database":self.database,"history":self.history()?}),
+        )
+    }
+
+    /// Drain checkpoints without blocking the next cancellation request.
+    fn poll(&mut self) -> Result<Value> {
+        let Some(receiver) = &self.worker else {
+            return Ok(json!({}));
+        };
+        loop {
+            match receiver.try_recv() {
+                Ok(Update::Progress(message)) => self.progress = message,
+                Err(TryRecvError::Empty) => return Ok(json!({"progress":self.progress})),
+                Ok(Update::Roots(_, selected)) => {
+                    self.worker = None;
+                    return self.roots(&selected);
+                }
+                Ok(Update::Error(message)) => {
+                    self.worker = None;
+                    bail!("{message}");
+                }
+                _ => {
+                    self.worker = None;
+                    bail!("索引の更新処理が終了しました");
+                }
+            }
+        }
+    }
+
+    /// Dispatch a validated session command.
+    pub(super) fn handle(&mut self, command: &Value) -> Result<Value> {
+        let text = |key: &str| command[key].as_str().unwrap_or_default().trim();
+        let operation = text("op");
+        if operation == "poll" {
+            return self.poll();
+        }
+        if operation == "cancel" {
+            self.cancel.store(true, Ordering::Relaxed);
+            return self.poll();
+        }
+        if operation == "init" && self.worker.is_some() {
+            return self.poll();
+        }
+        ensure!(self.worker.is_none(), "索引を更新中です");
+        let label = text("label");
+        match operation {
+            "init" => self.roots(""),
+            "close" => {
+                self.closed = true;
+                Ok(json!({}))
+            }
+            "clear" => {
+                std::fs::write(self.history_path(), "[]")?;
+                Ok(json!({}))
+            }
+            "source" => Ok(json!({"path":native::pick(false)})),
+            "database" => {
+                if let Some(path) = native::pick(true) {
+                    index::maintenance::list(&path)?;
+                    self.database = path;
+                    self.facts.clear();
+                }
+                self.roots("")
+            }
+            "index" | "refresh" => {
+                let (source, engine) = if operation == "refresh" {
+                    index::maintenance::owner(&self.database, label)?
+                } else {
+                    ensure!(
+                        !text("path").is_empty() && !label.is_empty(),
+                        "パスとラベルを入力してください"
+                    );
+                    ensure!(
+                        !self.database.exists()
+                            || !self.roots("")?["labels"]
+                                .as_array()
+                                .context("labels")?
+                                .iter()
+                                .any(|row| row["label"] == label),
+                        "このラベルは登録済みです"
+                    );
+                    (PathBuf::from(text("path")), None)
+                };
+                self.facts.clear();
+                let action = Action::Index(label.to_owned(), source, engine);
+                let database = self.database.clone();
+                self.cancel = Arc::default();
+                let cancel = self.cancel.clone();
+                let (sender, receiver) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let result = model::run(&database, action, &cancel, &sender)
+                        .unwrap_or_else(|error| Update::Error(format!("{error:#}")));
+                    if sender.send(result).is_err() {
+                        eprintln!("index session closed");
+                    }
+                });
+                self.worker = Some(receiver);
+                self.progress = "ファイルを確認中".to_owned();
+                self.poll()
+            }
+            "search" => {
+                let name = text("name");
+                let mode = text("mode");
+                let other = if mode == "compare" { text("other") } else { "" };
+                ensure!(
+                    !name.is_empty() && !label.is_empty(),
+                    "索引とシンボル名を指定してください"
+                );
+                let scope = match mode {
+                    "calls" => Scope::Calls,
+                    "related" => Scope::Related,
+                    _ => Scope::Declarations,
+                };
+                let action = if mode == "compare" {
+                    Action::Compare(label.into(), other.into(), name.into())
+                } else {
+                    Action::Search(label.into(), name.into(), scope)
+                };
+                let Update::Matches(status, mut rows) = self.execute(action)? else {
+                    bail!("missing results")
+                };
+                let count = rows.len();
+                let graph = if mode == "declarations" {
+                    connections(&self.database, label, name, &mut rows)?
+                } else {
+                    Value::Null
+                };
+                self.generation += 1;
+                self.facts = rows;
+                let history =
+                    self.remember(json!({"label":label,"mode":mode,"name":name,"other":other}))?;
+                Ok(
+                    json!({"generation":self.generation,"status":status,"rows":self.facts,"count":count,"graph":graph,"history":history}),
+                )
+            }
+            "preview" | "editor" => {
+                ensure!(
+                    command["generation"] == self.generation,
+                    "検索結果が変わりました"
+                );
+                let fact = self
+                    .facts
+                    .get(command["id"].as_u64().context("id")? as usize)
+                    .context("result")?;
+                let source = model::preview(fact)?;
+                if operation == "editor" {
+                    let url = editor_url(
+                        text("editor"),
+                        fact["path"].as_str().context("path")?,
+                        fact["line"].as_u64().context("line")?,
+                    )?;
+                    native::open(&url)?;
+                }
+                Ok(json!({"source":source}))
+            }
+            _ => bail!("unknown operation"),
+        }
+    }
+}
+
+/// Resolve incoming spelling matches and outgoing calls only in known definition files.
+fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) -> Result<Value> {
+    let connection = index::reader(database)?;
+    let snapshot = connection.unchecked_transaction()?;
+    let symbol = name.rsplit("::").next().unwrap_or(name);
+    let lookup = index::lookup_scope(&snapshot, label, symbol, Scope::Calls)?;
+    let mut incoming = Vec::new();
+    let mut outgoing = Vec::new();
+    let mut limited = lookup["status"] == "truncated";
+    let definitions = rows.clone();
+    for fact in lookup["matches"].as_array().context("call sites")? {
+        if fact["caller"]
+            .as_str()
+            .is_some_and(|owner| !owner.is_empty())
+        {
+            incoming.push(rows.len());
+            rows.push(fact.clone());
+        }
+    }
+    let compact: bool = snapshot.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('facts') WHERE name='file_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    let key = if compact {
+        "file_id=(SELECT id FROM files WHERE label=?1 AND path=?2)"
+    } else {
+        "path=?2"
+    };
+    let mut statement=snapshot.prepare(&format!("SELECT name,data FROM facts WHERE label=?1 AND {key} AND kind='call' AND json_extract(data,'$.caller')=?3 LIMIT 9"))?;
+    let mut visited = std::collections::BTreeSet::new();
+    for definition in definitions.iter().filter(|row| row["definition"] == true) {
+        let field = |key: &str| definition[key].as_str().unwrap_or_default();
+        if !visited.insert((field("origin"), field("path"), field("name"))) {
+            continue;
+        }
+        let mut calls = statement.query([field("origin"), field("path"), field("name")])?;
+        while let Some(call) = calls.next()? {
+            if outgoing.len() == 8 {
+                limited = true;
+                break;
+            }
+            let mut fact: Value = serde_json::from_str(&call.get::<_, String>(1)?)?;
+            fact["name"] = json!(call.get::<_, String>(0)?);
+            fact["kind"] = json!("call");
+            for key in ["origin", "path", "hash", "stale", "module"] {
+                fact[key] = definition[key].clone();
+            }
+            outgoing.push(rows.len());
+            rows.push(fact);
+        }
+    }
+    Ok(json!({"incoming":incoming,"outgoing":outgoing,"limited":limited}))
+}
+
+/// Percent-encode all URL delimiters except normalized file path separators.
+fn editor_url(editor: &str, path: &str, line: u64) -> Result<String> {
+    ensure!(
+        path.as_bytes().get(1) == Some(&b':') && path.as_bytes().get(2) == Some(&b'/'),
+        "ローカルドライブのファイルを指定してください"
+    );
+    let mut encoded = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/:._-".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    match editor {
+        "code" => Ok(format!("vscode://file/{encoded}:{line}")),
+        "rider" => Ok(format!(
+            "jetbrains://rider/navigate/reference?path={encoded}:{line}"
+        )),
+        _ => bail!("unknown editor"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verify both directions and persistent history on an actual index.
+    #[test]
+    fn navigates_and_remembers_without_reusing_old_handles() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let directory = temporary.path();
+        let source = directory.join("Graph.cpp");
+        std::fs::write(
+            &source,
+            "void Leaf(){}\nvoid Middle(){Leaf();}\nvoid Start(){Middle();}",
+        )?;
+        let database = directory.join("graph.db");
+        let mut session = Session::new(database.clone(), directory.into());
+        session.execute(Action::Index("demo".into(), source, None))?;
+        let query = json!({"op":"search","name":"Middle","label":"demo","mode":"declarations"});
+        let result = session.handle(&query)?;
+        assert_eq!(result["graph"]["incoming"], json!([1]), "{result}");
+        assert_eq!(result["graph"]["outgoing"], json!([2]), "{result}");
+        assert_eq!(result["rows"][2]["name"], "Leaf");
+        session.handle(&query)?;
+        assert!(
+            session
+                .handle(&json!({"op":"preview","generation":1,"id":0}))
+                .is_err()
+        );
+        let mut next = Session::new(database, directory.into());
+        assert_eq!(next.history()?.len(), 1);
+        next.handle(&json!({"op":"clear"}))?;
+        assert!(next.history()?.is_empty());
+        assert_eq!(
+            editor_url("code", "C:/My #/A.cpp", 9)?,
+            "vscode://file/C:/My%20%23/A.cpp:9"
+        );
+        assert!(editor_url("cmd", "C:/x", 1).is_err());
+        Ok(())
+    }
+}
