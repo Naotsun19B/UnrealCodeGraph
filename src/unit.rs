@@ -17,6 +17,16 @@ const REQUESTS: &str = "CREATE TABLE IF NOT EXISTS requests(
 
 /// Translate a trusted UBT MSVC response without forwarding output or plugin switches.
 pub fn arguments(response: &Path, engine: &Path) -> Result<Vec<String>> {
+    translate(response, engine, false)
+}
+
+/// Preserve generated forced includes, bypassing the driver's MSVC PCH detection.
+pub fn automatic_arguments(response: &Path, engine: &Path) -> Result<Vec<String>> {
+    translate(response, engine, true)
+}
+
+/// Manual translation retains the original lightweight header policy.
+fn translate(response: &Path, engine: &Path, include_shared: bool) -> Result<Vec<String>> {
     let root = engine.join("Engine/Source");
     ensure!(
         root.is_dir(),
@@ -28,7 +38,13 @@ pub fn arguments(response: &Path, engine: &Path) -> Result<Vec<String>> {
         "-Wno-ignored-attributes".into(),
         "-Wno-unknown-attributes".into(),
     ];
-    append_options(response, &root, &mut BTreeSet::new(), &mut options)?;
+    append_options(
+        response,
+        &root,
+        &mut BTreeSet::new(),
+        &mut options,
+        include_shared,
+    )?;
     Ok(options)
 }
 
@@ -38,6 +54,7 @@ fn append_options(
     root: &Path,
     active: &mut BTreeSet<PathBuf>,
     options: &mut Vec<String>,
+    include_shared: bool,
 ) -> Result<()> {
     let response = fs::canonicalize(response)?;
     ensure!(
@@ -52,7 +69,7 @@ fn append_options(
     {
         let resolve = |value: &str| root.join(value.trim().trim_matches('"'));
         if let Some(value) = line.strip_prefix('@') {
-            append_options(&resolve(value), root, active, options)?;
+            append_options(&resolve(value), root, active, options, include_shared)?;
         } else if let Some(value) = line.strip_prefix("/D") {
             options.push(format!(
                 "-D{}",
@@ -70,6 +87,16 @@ fn append_options(
                 ("/FI", "-include"),
             ] {
                 if let Some(value) = line.strip_prefix(prefix) {
+                    if prefix == "/FI" && include_shared {
+                        options.extend([
+                            "-Xclang".into(),
+                            "-include".into(),
+                            "-Xclang".into(),
+                            resolve(value).to_string_lossy().into_owned(),
+                        ]);
+                        break;
+                    }
+
                     // Clang auto-loads an adjacent MSVC .pch even for a textual -include.
                     if prefix == "/FI"
                         && resolve(value)
@@ -272,6 +299,15 @@ mod tests {
                 .any(|flag| flag.ends_with("Definitions.Module.h"))
         );
         assert!(flags.iter().any(|flag| flag == "-DTEST=1"));
+        let automatic = automatic_arguments(&response, directory.path())?;
+        let headers: Vec<_> = automatic
+            .windows(4)
+            .filter(|window| window[..3] == ["-Xclang", "-include", "-Xclang"])
+            .map(|window| &window[3])
+            .collect();
+        assert_eq!(headers.len(), 2);
+        assert!(headers[0].ends_with("SharedPCH.Core.h"));
+        assert!(headers[1].ends_with("Definitions.Module.h"));
         assert!(
             !flags
                 .iter()

@@ -457,7 +457,7 @@ fn main() -> Result<()> {
             let mut flags = if auto {
                 let report =
                     discovery::discover(&source, engine_root.as_deref(), target.as_deref())?;
-                unit::arguments(
+                unit::automatic_arguments(
                     &discovery::unique(&report, "responses")?,
                     &discovery::unique(&report, "engines")?,
                 )?
