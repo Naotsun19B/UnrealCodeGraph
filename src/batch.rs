@@ -54,7 +54,29 @@ impl Build {
             )?
             .query_map([label], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let catalog = self.catalog(&sources, &engine)?;
+        // Stop at the owning project. Never pick up unrelated responses above it.
+        let boundary = environment["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|path| Path::new(path).parent())
+            .find(|parent| root.starts_with(parent))
+            .or_else(|| {
+                root.ancestors()
+                    .find(|parent| parent.join("Build/Build.version").is_file())
+            })
+            .or_else(|| {
+                environment["plugins"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|path| Path::new(path).parent())
+                    .find(|parent| root.starts_with(parent))
+            })
+            .unwrap_or(&root);
+        let catalog = self.catalog(&sources, &engine, boundary)?;
         let mut attempted = 0;
         let mut results = Vec::new();
         for source in &sources {
@@ -101,11 +123,12 @@ impl Build {
     }
 
     /// Walk each build directory once even when many members share a unity wrapper.
-    fn catalog(&self, sources: &[String], engine: &Path) -> Result<Catalog> {
+    fn catalog(&self, sources: &[String], engine: &Path, boundary: &Path) -> Result<Catalog> {
         let engines = BTreeSet::from([index::canonical(engine)?]);
         let ancestors: BTreeSet<_> = sources
             .iter()
             .flat_map(|source| Path::new(source).ancestors().skip(1))
+            .filter(|ancestor| ancestor.starts_with(boundary))
             .collect();
         let mut catalog = Catalog::new();
         for ancestor in ancestors {
