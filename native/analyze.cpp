@@ -118,12 +118,30 @@ namespace
 			if (callee && callee->getLocation().isValid())
 			{
 				edge["target"] = record(callee);
+				if (mayDispatch && member && !member->getBase()->isTypeDependent())
+				{
+					if (const auto* fixed = method->getDevirtualizedMethod(member->getBase(), false))
+					{
+						edge["dispatch_target"] = record(fixed);
+						edge["may_dispatch"] = false;
+					}
+				}
 				Array arguments;
 				for (const auto* argument : call->arguments())
 				{
 					arguments.push_back(origin(argument));
 				}
 				edge["arguments"] = std::move(arguments);
+			}
+			else if (!callee && !call->isTypeDependent())
+			{
+				Array candidates;
+				llvm::SmallPtrSet<const Expr*, 8> seen;
+				collectTargets(call->getCallee(), seen, candidates);
+				if (!candidates.empty())
+				{
+					edge["indirect_candidates"] = std::move(candidates);
+				}
 			}
 			calls.push_back(std::move(edge));
 			return true;
@@ -183,13 +201,99 @@ namespace
 			return manager.getFileID(manager.getExpansionLoc(position)) == selectedFile;
 		}
 
-		// Follow direct local lvalue bindings only. Conversions may instead bind a temporary.
+		// Follow immutable local bindings and alternatives without claiming a runtime choice.
+		void collectTargets(const Expr* expression, llvm::SmallPtrSetImpl<const Expr*>& seen, Array& targets)
+		{
+			const auto* current = expression->IgnoreParenImpCasts();
+			if (seen.size() >= 64 || !seen.insert(current).second)
+			{
+				return;
+			}
+
+			if (const auto* use = llvm::dyn_cast<DeclRefExpr>(current))
+			{
+				if (const auto* function = llvm::dyn_cast<FunctionDecl>(use->getDecl()))
+				{
+					if (function->getLocation().isValid())
+					{
+						targets.push_back(record(function));
+					}
+				}
+				else if (const auto* variable = llvm::dyn_cast<VarDecl>(use->getDecl()))
+				{
+					const auto type = variable->getType();
+					if (
+						variable->getDeclContext() == caller && variable->hasLocalStorage() && variable->hasInit() &&
+						!llvm::isa<ParmVarDecl>(variable) && !type.isVolatileQualified() &&
+						(type.isConstQualified() || type->isLValueReferenceType())
+					)
+					{
+						collectTargets(variable->getInit(), seen, targets);
+					}
+				}
+			}
+			else if (const auto* choice = llvm::dyn_cast<ConditionalOperator>(current))
+			{
+				collectTargets(choice->getTrueExpr(), seen, targets);
+				collectTargets(choice->getFalseExpr(), seen, targets);
+			}
+			else if (const auto* unary = llvm::dyn_cast<UnaryOperator>(current))
+			{
+				if (unary->getOpcode() == UO_AddrOf || unary->getOpcode() == UO_Deref)
+				{
+					collectTargets(unary->getSubExpr(), seen, targets);
+				}
+			}
+			else if (const auto* binary = llvm::dyn_cast<BinaryOperator>(current))
+			{
+				if (binary->getOpcode() == BO_PtrMemD || binary->getOpcode() == BO_PtrMemI)
+				{
+					collectTargets(binary->getRHS(), seen, targets);
+				}
+			}
+		}
+
+		// Balance built-in dereferences with addresses through non-reassignable pointers.
 		const ParmVarDecl* formal(const Expr* expression) const
 		{
 			llvm::SmallPtrSet<const VarDecl*, 8> visited;
 			const auto* current = expression->IgnoreParenImpCasts();
-			while (const auto* reference = llvm::dyn_cast<DeclRefExpr>(current))
+			unsigned depth = 0;
+			while (current)
 			{
+				if (const auto* cast = llvm::dyn_cast<ImplicitCastExpr>(current))
+				{
+					if (!depth || cast->getCastKind() != CK_LValueToRValue)
+					{
+						break;
+					}
+					current = cast->getSubExpr()->IgnoreParens();
+					continue;
+				}
+
+				if (const auto* unary = llvm::dyn_cast<UnaryOperator>(current))
+				{
+					if (unary->getOpcode() == UO_Deref)
+					{
+						++depth;
+					}
+					else if (depth && unary->getOpcode() == UO_AddrOf)
+					{
+						--depth;
+					}
+					else
+					{
+						break;
+					}
+					current = unary->getSubExpr()->IgnoreParens();
+					continue;
+				}
+
+				const auto* reference = llvm::dyn_cast<DeclRefExpr>(current);
+				if (!reference)
+				{
+					break;
+				}
 				const auto* variable = llvm::dyn_cast<VarDecl>(reference->getDecl());
 				if (!variable || variable->getDeclContext() != caller || !visited.insert(variable).second)
 				{
@@ -198,10 +302,16 @@ namespace
 
 				if (const auto* parameter = llvm::dyn_cast<ParmVarDecl>(variable))
 				{
-					return parameter;
+					return depth == 0 ? parameter : nullptr;
 				}
 
-				if (!variable->hasLocalStorage() || !variable->hasInit() || !variable->getType()->isLValueReferenceType())
+				const auto type = variable->getType();
+				const bool fixedPointer = depth && type->isPointerType() && type.isConstQualified() &&
+					!type.isVolatileQualified();
+				if (
+					!variable->hasLocalStorage() || !variable->hasInit() ||
+					(!type->isLValueReferenceType() && !fixedPointer)
+				)
 				{
 					break;
 				}

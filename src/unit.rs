@@ -145,10 +145,8 @@ impl Request {
     ) -> Result<Self> {
         let path = canonical(path)?;
         let directory = std::env::current_dir()?;
-        let fingerprint = match wrapper {
-            Some(primary) => serde_json::to_vec(&(directory, options, primary))?,
-            None => serde_json::to_vec(&(directory, options))?,
-        };
+        // Invalidate pre-dispatch reports even when the original inputs are unchanged.
+        let fingerprint = serde_json::to_vec(&("dispatch-v2", directory, options, wrapper))?;
         let config = blake3::hash(&fingerprint).to_string();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(REQUESTS)?;

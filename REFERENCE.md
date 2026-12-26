@@ -46,6 +46,13 @@ A `#ID` is local to the corresponding report.
 
 ## Analyze trusted sources
 
+Clang reports `indirect_candidates` for bounded immutable function-pointer
+bindings, member pointers and conditional choices. These declaration IDs are
+not static path edges. A separate `dispatch_target` records a virtual target
+when Clang can devirtualize the receiver. Writes through fixed local pointers
+can reach a reference parameter. Mutable pointers stop that traversal.
+Reanalyze existing units to populate the new fields.
+
 ```powershell
 ucg discover C:\Work\Game\Source\Game\Example.cpp --target UnrealEditor
 ucg analyze game C:\Work\Game\Source\Game\Example.cpp --auto --engine-root C:\UE_5.9

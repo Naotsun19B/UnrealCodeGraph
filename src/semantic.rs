@@ -153,7 +153,19 @@ fn validate(report: &mut Value) -> Result<()> {
                 }
             }
         }
-        for key in ["caller", "target"] {
+        if !is_complete && let Some(fields) = call.as_object_mut() {
+            fields.remove("dispatch_target");
+            fields.remove("indirect_candidates");
+        }
+        if let Some(candidates) = call["indirect_candidates"].as_array() {
+            ensure!(
+                candidates
+                    .iter()
+                    .all(|id| id.as_u64().is_some_and(|id| id < count)),
+                "invalid indirect target"
+            );
+        }
+        for key in ["caller", "target", "dispatch_target"] {
             if let Some(identifier) = call.get(key) {
                 ensure!(
                     identifier.as_u64().is_some_and(|index| index < count),
@@ -226,6 +238,35 @@ mod tests {
         assert_eq!(report["transfers"].as_array().unwrap().len(), 1);
         assert_eq!(report["transfers"][0]["to"], 2);
         assert_eq!(report["transfers"][0]["from"]["parameter"], 3);
+        Ok(())
+    }
+
+    /// Writes through mutable pointers and runtime choices must not become certain edges.
+    #[test]
+    fn follows_fixed_pointers_and_keeps_dynamic_choices_separate() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("bindings.cpp");
+        std::fs::write(
+            &path,
+            concat!(
+                "void A(); void B(); struct Base{virtual void run();};",
+                "void test(int& output,int value,bool flag,Base& object){",
+                "int* const ptr=&output; int* const alias=ptr; int& ref=*alias; ref=value;",
+                "int* other=&output; other=&value; *other=0;",
+                "auto const pick=flag?&A:&B; pick(); auto change=&A; change=&B; change();",
+                "auto const member=&Base::run; (object.*member)(); Base local; local.run();}"
+            ),
+        )?;
+        let report = analyze(&path, &[])?;
+        assert_eq!(report["status"], "complete", "{report}");
+        assert_eq!(report["transfers"].as_array().unwrap().len(), 1);
+        assert_eq!(report["transfers"][0]["to"], 0);
+        let calls = report["calls"].as_array().unwrap();
+        assert_eq!(calls[0]["indirect_candidates"].as_array().unwrap().len(), 2);
+        assert!(calls[0]["target"].is_null());
+        assert!(calls[1]["indirect_candidates"].is_null());
+        assert_eq!(calls[2]["indirect_candidates"].as_array().unwrap().len(), 1);
+        assert!(calls[3]["dispatch_target"].is_number());
         Ok(())
     }
 
