@@ -19,10 +19,30 @@ CREATE TABLE IF NOT EXISTS roots(
 CREATE TABLE IF NOT EXISTS files(
  label TEXT,path TEXT,hash TEXT,module TEXT,recovered INTEGER,PRIMARY KEY(label,path));
 CREATE TABLE IF NOT EXISTS facts(label TEXT,path TEXT,name TEXT,kind TEXT,data TEXT);
-CREATE INDEX IF NOT EXISTS names ON facts(label,name);
 CREATE INDEX IF NOT EXISTS sources ON facts(label,path);
 CREATE TABLE IF NOT EXISTS units(
  label TEXT,path TEXT,config TEXT,report TEXT,generation INTEGER,PRIMARY KEY(label,path,config));";
+
+/// Each trailing character is one index component, so short names use a prefix too.
+const SUFFIX_DEPTH: usize = 6;
+
+/// SQLite matches expression indexes by spelling. Keep both expressions in sync.
+fn suffix_component(position: usize) -> String {
+    format!("substr(name,-{position},1)")
+}
+
+/// Build after bulk insertion. Existing snapshots remain readable before their first refresh.
+fn index_suffixes(connection: &Connection) -> Result<()> {
+    let columns = (1..=SUFFIX_DEPTH)
+        .map(suffix_component)
+        .collect::<Vec<_>>()
+        .join(",");
+    connection.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS suffixes ON facts(label,{columns});
+         DROP INDEX IF EXISTS names;"
+    ))?;
+    Ok(())
+}
 
 /// Return a path with stable Windows spelling for SQLite keys and compiler options.
 pub(crate) fn canonical(path: &Path) -> Result<String> {
@@ -236,6 +256,7 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
         [label],
         |row| row.get(0),
     )?;
+    index_suffixes(&transaction)?;
     transaction.commit()?;
     Ok(
         json!({"label":label,"files":paths.len(),"changed":changed,"deleted":stored.len(),
@@ -263,15 +284,7 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
             json!({"label":label,"status":"unverified","reason":"missing index","matches":[]}),
         );
     };
-    let mut statement = connection.prepare(
-        "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label
-         FROM facts JOIN files USING(label,path)
-         WHERE (facts.label=?1 OR facts.label=?2)
-         AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
-           OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
-             OR substr(facts.name,-length(?3)-2)='->'||?3)))
-         ORDER BY files.label,files.path,facts.rowid",
-    )?;
+    let mut statement = connection.prepare(&lookup_sql(name))?;
     let mut rows = statement.query(params![label, engine, name])?;
     let mut matches = Vec::new();
     let mut freshness = BTreeMap::new();
@@ -307,6 +320,24 @@ pub fn lookup(connection: &Connection, label: &str, name: &str) -> Result<Value>
     Ok(
         json!({"label":label,"generation":generation,"engine":engine,"build":build,
         "status":status,"matches":matches,"compiler":"unverified","link":"unverified"}),
+    )
+}
+
+/// Filter by an indexed suffix before checking the full spelling and separator boundaries.
+fn lookup_sql(name: &str) -> String {
+    let mut filters = String::new();
+    for position in 1..=name.chars().take(SUFFIX_DEPTH).count() {
+        let component = suffix_component(position);
+        filters.push_str(&format!(" AND {component}=substr(?3,-{position},1)"));
+    }
+    format!(
+        "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label
+         FROM facts JOIN files USING(label,path)
+         WHERE (facts.label=?1 OR facts.label=?2) {filters}
+         AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
+           OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
+             OR substr(facts.name,-length(?3)-2)='->'||?3)))
+         ORDER BY files.label,files.path,facts.rowid"
     )
 }
 
@@ -393,6 +424,37 @@ pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Check the planner and reject suffix collisions without a valid separator.
+    #[test]
+    fn suffix_index_preserves_short_unicode_and_member_boundaries() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("test.cpp");
+        let database = directory.path().join("test.db");
+        fs::write(
+            &path,
+            "namespace A { void X(); void prefixX(); void 読む(); }
+            void run(){ obj.X(); ptr->X(); A::X(); }",
+        )?;
+        refresh(&database, "test", &path, None)?;
+        let connection = reader(&database)?;
+        for (name, count) in [("X", 4), ("A::X", 2), ("読む", 1), ("fixX", 0)] {
+            let result = lookup(&connection, "test", name)?;
+            assert_eq!(result["matches"].as_array().unwrap().len(), count, "{name}");
+        }
+        let sql = format!("EXPLAIN QUERY PLAN {}", lookup_sql("prefixX"));
+        let mut statement = connection.prepare(&sql)?;
+        let plan = statement
+            .query_map(params!["test", Option::<String>::None, "prefixX"], |row| {
+                row.get::<_, String>(3)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("suffixes") && step.contains("<expr>"))
+        );
+        Ok(())
+    }
 
     #[test]
     fn pairs_reordered_overloads_but_preserves_module_ambiguity() -> Result<()> {
