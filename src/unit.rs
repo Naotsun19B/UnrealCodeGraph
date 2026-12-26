@@ -249,9 +249,29 @@ pub fn analyze_member(
     options: &[String],
     wrapper: Option<&Path>,
 ) -> Result<Value> {
+    run_member(database, label, path, options, wrapper, false)
+}
+
+/// Reuse complete analyses only when every recorded input still matches.
+pub fn run_member(
+    database: &Path,
+    label: &str,
+    path: &Path,
+    options: &[String],
+    wrapper: Option<&Path>,
+    can_reuse: bool,
+) -> Result<Value> {
     let mut connection = Connection::open(database)?;
     let wrapper = wrapper.map(canonical).transpose()?;
     let request = Request::begin(&mut connection, label, path, options, wrapper.as_deref())?;
+    if can_reuse {
+        let mut cached = read(&connection, label, &request.path, &request.config)?;
+        if cached["status"] == "complete" {
+            cached["cached"] = json!(true);
+            return Ok(cached);
+        }
+    }
+
     let mut report = if let Some(primary) = wrapper {
         let mut analysis = semantic::focused(Path::new(&primary), options, &request.path)?;
         analysis["unity"] = json!(primary);

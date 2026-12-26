@@ -1,5 +1,6 @@
 //! Local command line and newline-delimited MCP transport.
 
+mod batch;
 mod discovery;
 mod inspect;
 mod mcp;
@@ -78,6 +79,16 @@ enum Command {
         confirm: bool,
     },
 
+    /// Analyze trusted build inputs for an indexed project.
+    AnalyzeProject {
+        /// Stored source root.
+        label: String,
+
+        /// Response selection and compiler arguments.
+        #[command(flatten)]
+        build: batch::Build,
+    },
+
     /// Poll a stored source tree until stopped. Run in a separate process.
     Watch {
         /// Stored source root.
@@ -90,6 +101,14 @@ enum Command {
         /// Exit after one pass.
         #[arg(long)]
         once: bool,
+
+        /// Analyze trusted build inputs after each refresh.
+        #[arg(long)]
+        analyze: bool,
+
+        /// Response selection and compiler arguments.
+        #[command(flatten)]
+        build: batch::Build,
     },
 
     /// Print portable client settings without editing client files.
@@ -402,14 +421,23 @@ fn main() -> Result<()> {
             let (source, engine) = maintenance::owner(database, &label)?;
             refresh(&label, &source, engine.as_deref(), true)?
         }
+        Command::AnalyzeProject { label, build } => {
+            build.run(database, &label, options.cancel_file.as_deref())?
+        }
         Command::Watch {
             label,
             interval,
             once,
+            analyze,
+            build,
         } => {
             let (source, engine) = maintenance::owner(database, &label)?;
             loop {
-                let result = refresh(&label, &source, engine.as_deref(), false)?;
+                let mut result = refresh(&label, &source, engine.as_deref(), false)?;
+                if analyze {
+                    result["analysis"] =
+                        build.run(database, &label, options.cancel_file.as_deref())?;
+                }
                 if once {
                     break result;
                 }

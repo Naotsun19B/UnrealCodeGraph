@@ -14,7 +14,7 @@ use ucg::index::canonical;
 const VERSION: &str = "Engine/Build/Build.version";
 
 /// Match only complete path components when selecting a build target.
-fn matches_target(path: &Path, target: Option<&str>) -> bool {
+pub(super) fn matches_target(path: &Path, target: Option<&str>) -> bool {
     target.is_none_or(|name| path.iter().any(|part| part == name))
 }
 
@@ -32,7 +32,7 @@ fn compatible(root: &Path, association: &str) -> bool {
 }
 
 /// Resolve direct build inputs and UBT's generated include-only wrappers.
-fn build_input(path: &Path, engines: &BTreeSet<String>) -> Option<String> {
+pub(super) fn build_input(path: &Path, engines: &BTreeSet<String>) -> Option<String> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else if engines.len() == 1 {
@@ -45,7 +45,8 @@ fn build_input(path: &Path, engines: &BTreeSet<String>) -> Option<String> {
 }
 
 /// Only literal source includes are eligible. Clang verifies actual inclusion later.
-fn contains_member(wrapper: &Path, member: &Path, engines: &BTreeSet<String>) -> Result<bool> {
+pub(super) fn members(wrapper: &Path, engines: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+    let mut paths = BTreeSet::new();
     let text = fs::read_to_string(wrapper)?;
     for line in text.trim_start_matches('\u{feff}').lines() {
         let Some(include) = line
@@ -57,9 +58,7 @@ fn contains_member(wrapper: &Path, member: &Path, engines: &BTreeSet<String>) ->
             continue;
         };
         let path = Path::new(include);
-        if path.file_name() != member.file_name() {
-            continue;
-        }
+
         let local = wrapper
             .parent()
             .context("missing wrapper directory")?
@@ -69,11 +68,11 @@ fn contains_member(wrapper: &Path, member: &Path, engines: &BTreeSet<String>) ->
         } else {
             build_input(path, engines)
         };
-        if resolved.as_deref() == member.to_str() {
-            return Ok(true);
+        if let Some(path) = resolved {
+            paths.insert(path);
         }
     }
-    Ok(false)
+    Ok(paths)
 }
 
 /// Collect project, plugin, installation and response candidates in stable order.
@@ -238,7 +237,8 @@ pub(super) fn configured(
                     && Path::new(&primary)
                         .file_name()
                         .is_some_and(|file| file == name.trim_end_matches(".obj.rsp"))
-                    && contains_member(Path::new(&primary), &source, &engines)?
+                    && members(Path::new(&primary), &engines)?
+                        .contains(source.to_str().context("invalid path")?)
                 {
                     let response = canonical(entry.path())?;
                     responses.insert(response.clone());
