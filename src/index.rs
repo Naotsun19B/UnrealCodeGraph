@@ -1,5 +1,7 @@
 //! Transactional source snapshots shared by the CLI and the read-only MCP service.
 
+pub mod maintenance;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,9 +20,8 @@ CREATE TABLE IF NOT EXISTS roots(
  label TEXT PRIMARY KEY, root TEXT NOT NULL, engine TEXT, build TEXT, generation INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS syntax_versions(label TEXT PRIMARY KEY, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS files(
- label TEXT,path TEXT,hash TEXT,module TEXT,recovered INTEGER,PRIMARY KEY(label,path));
-CREATE TABLE IF NOT EXISTS facts(label TEXT,path TEXT,name TEXT,kind TEXT,data TEXT);
-CREATE INDEX IF NOT EXISTS sources ON facts(label,path);
+ id INTEGER PRIMARY KEY,label TEXT,path TEXT,hash TEXT,module TEXT,recovered INTEGER,UNIQUE(label,path));
+CREATE TABLE IF NOT EXISTS facts(label TEXT,file_id INTEGER,name TEXT,kind TEXT,data TEXT);
 CREATE TABLE IF NOT EXISTS units(
  label TEXT,path TEXT,config TEXT,report TEXT,generation INTEGER,PRIMARY KEY(label,path,config));";
 
@@ -29,6 +30,15 @@ const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
 const SYNTAX_REVISION: i64 = 6;
+
+/// Keep older path-based databases usable without an automatic multi-gigabyte migration.
+fn is_compact(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('facts') WHERE name='file_id')",
+        [],
+        |row| row.get(0),
+    )?)
+}
 
 /// SQLite matches expression indexes by spelling. Keep both expressions in sync.
 fn suffix_component(position: usize) -> String {
@@ -141,6 +151,19 @@ pub fn reader(database: &Path) -> Result<Connection> {
 
 /// Atomically replace changed files. Labels cannot be rebound to unrelated source trees.
 pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>) -> Result<Value> {
+    refresh_with(database, label, input, engine, false, |_, _, _| Ok(()))
+}
+
+/// Any progress callback error rolls back the entire in-flight snapshot.
+pub fn refresh_with(
+    database: &Path,
+    label: &str,
+    input: &Path,
+    engine: Option<&str>,
+    force: bool,
+    mut report: impl FnMut(&str, usize, usize) -> Result<()>,
+) -> Result<Value> {
+    report("collect", 0, 0)?;
     ensure!(
         !label.is_empty() && engine != Some(label),
         "invalid index identity"
@@ -150,6 +173,13 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
     let mut connection = Connection::open(database)?;
     connection.execute_batch(SCHEMA)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let compact = is_compact(&transaction)?;
+    let delete = if compact {
+        transaction.execute_batch("CREATE INDEX IF NOT EXISTS sources ON facts(label,file_id)")?;
+        "DELETE FROM facts WHERE label=?1 AND file_id=(SELECT id FROM files WHERE label=?1 AND path=?2)"
+    } else {
+        "DELETE FROM facts WHERE label=? AND path=?"
+    };
     let paths = collect(&root)?;
     let version = root
         .ancestors()
@@ -206,12 +236,13 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
     let mut parser = syntax::parser()?;
     let mut changed = 0;
     let mut hashes = BTreeMap::new();
-    for path in &paths {
+    for (position, path) in paths.iter().enumerate() {
+        report("index", position, paths.len())?;
         let bytes = fs::read(path)?;
         let hash = blake3::hash(&bytes).to_hex().to_string();
         hashes.insert(path, hash.clone());
         let is_unchanged = stored.remove(path).as_ref() == Some(&hash);
-        if is_unchanged && previous_revision == Some(SYNTAX_REVISION) {
+        if !force && is_unchanged && previous_revision == Some(SYNTAX_REVISION) {
             continue;
         }
         let source =
@@ -221,25 +252,32 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
         } else {
             syntax::extract(&mut parser, source)?
         };
-        transaction.execute("DELETE FROM facts WHERE label=? AND path=?", [label, path])?;
+        transaction.execute(delete, [label, path])?;
         transaction.execute(
-            "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)",
+            "INSERT OR REPLACE INTO files(label,path,hash,module,recovered) VALUES(?,?,?,?,?)",
             params![label, path, hash, module_name(Path::new(path)), recovered],
         )?;
+        let file_id = transaction.last_insert_rowid();
+        let key: &dyn rusqlite::ToSql = if compact { &file_id } else { path };
         let mut insert = transaction.prepare_cached("INSERT INTO facts VALUES(?,?,?,?,?)")?;
-        for fact in facts {
+        for mut fact in facts {
+            let name = fact["name"].take();
+            let kind = fact["kind"].take();
+            let data = fact.as_object_mut().context("invalid fact")?;
+            data.remove("name");
+            data.remove("kind");
             insert.execute(params![
                 label,
-                path,
-                fact["name"].as_str(),
-                fact["kind"].as_str(),
+                key,
+                name.as_str(),
+                kind.as_str(),
                 fact.to_string()
             ])?;
         }
         changed += 1;
     }
     for path in stored.keys() {
-        transaction.execute("DELETE FROM facts WHERE label=? AND path=?", [label, path])?;
+        transaction.execute(delete, [label, path])?;
         transaction.execute("DELETE FROM files WHERE label=? AND path=?", [label, path])?;
     }
 
@@ -247,7 +285,8 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
     let next = generation + i64::from(updated);
     if updated {
         ensure!(collect(&root)? == paths, "input set changed while indexing");
-        for (path, hash) in hashes {
+        for (position, (path, hash)) in hashes.into_iter().enumerate() {
+            report("verify", position, paths.len())?;
             ensure!(
                 blake3::hash(&fs::read(path)?).to_hex().as_str() == hash,
                 "input changed: {path}"
@@ -274,7 +313,9 @@ pub fn refresh(database: &Path, label: &str, input: &Path, engine: Option<&str>)
             params![label, SYNTAX_REVISION],
         )?;
     }
+    report("suffixes", paths.len(), paths.len())?;
     index_suffixes(&transaction)?;
+    report("commit", paths.len(), paths.len())?;
     transaction.commit()?;
     Ok(
         json!({"label":label,"files":paths.len(),"changed":changed,"deleted":stored.len(),
@@ -331,12 +372,14 @@ pub fn lookup_scope(
             json!({"label":label,"status":"unverified","reason":"missing index","matches":[]}),
         );
     };
-    let mut statement = connection.prepare(&lookup_sql(name, scope))?;
+    let mut statement = connection.prepare(&lookup_sql(name, scope, is_compact(connection)?))?;
     let mut rows = statement.query(params![label, engine, name])?;
     let mut matches = Vec::new();
     let mut freshness = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let mut fact: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        fact["name"] = json!(row.get::<_, String>(6)?);
+        fact["kind"] = json!(row.get::<_, String>(7)?);
         let path: String = row.get(1)?;
         let hash: String = row.get(3)?;
         let fresh = freshness.entry(path.clone()).or_insert_with(|| {
@@ -377,7 +420,12 @@ pub fn lookup_scope(
 }
 
 /// Filter by an indexed suffix before checking the full spelling and separator boundaries.
-fn lookup_sql(name: &str, scope: Scope) -> String {
+fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
+    let join = if compact {
+        "ON facts.file_id=files.id AND facts.label=files.label"
+    } else {
+        "USING(label,path)"
+    };
     let mut filters = String::new();
     for position in 1..=name.chars().take(SUFFIX_DEPTH).count() {
         let component = suffix_component(position);
@@ -402,8 +450,8 @@ fn lookup_sql(name: &str, scope: Scope) -> String {
         }
     };
     format!(
-        "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label
-         FROM facts JOIN files USING(label,path)
+        "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label,
+         facts.name,facts.kind FROM facts JOIN files {join}
          WHERE (facts.label=?1 OR facts.label=?2) {filters}
          AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
            OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
@@ -501,6 +549,40 @@ pub fn compare_evidence(before: Value, after: Value) -> Value {
 mod tests {
     use super::*;
 
+    /// Cancellation after insertion must not leak new facts on either schema.
+    #[test]
+    fn cancellation_preserves_both_database_layouts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("Example.cpp");
+        for legacy in [false, true] {
+            let database = directory.path().join(format!("{legacy}.db"));
+            if legacy {
+                Connection::open(&database)?.execute_batch(
+                    "CREATE TABLE files(label TEXT,path TEXT,hash TEXT,module TEXT,
+                     recovered INTEGER,PRIMARY KEY(label,path));
+                     CREATE TABLE facts(label TEXT,path TEXT,name TEXT,kind TEXT,data TEXT);",
+                )?;
+            }
+            fs::write(&source, "void Old();")?;
+            refresh(&database, "test", &source, None)?;
+            fs::write(&source, "void New();")?;
+            let outcome = refresh_with(&database, "test", &source, None, false, |phase, _, _| {
+                ensure!(phase != "commit", "cancelled");
+                Ok(())
+            });
+            assert!(outcome.is_err());
+            let connection = reader(&database)?;
+            assert_eq!(lookup(&connection, "test", "Old")?["status"], "stale");
+            refresh(&database, "test", &source, None)?;
+            assert_eq!(lookup(&connection, "test", "New")?["status"], "candidate");
+            assert_eq!(
+                lookup(&connection, "test", "Old")?["status"],
+                "not_found_in_scope"
+            );
+        }
+        Ok(())
+    }
+
     /// Legacy snapshots have no revision entry even when their source hashes still match.
     #[test]
     fn upgrades_unchanged_sources_once_per_label() -> Result<()> {
@@ -537,7 +619,10 @@ mod tests {
             let result = lookup(&connection, "test", name)?;
             assert_eq!(result["matches"].as_array().unwrap().len(), count, "{name}");
         }
-        let sql = format!("EXPLAIN QUERY PLAN {}", lookup_sql("prefixX", Scope::All));
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            lookup_sql("prefixX", Scope::All, true)
+        );
         let mut statement = connection.prepare(&sql)?;
         let plan = statement
             .query_map(params!["test", Option::<String>::None, "prefixX"], |row| {

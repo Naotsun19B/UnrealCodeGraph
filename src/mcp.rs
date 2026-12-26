@@ -18,6 +18,25 @@ const SIDES: [&str; 2] = ["before", "after"];
 /// Source paths may repeat across overloads and calls.
 const PATH: &str = "path";
 
+/// Provide an absolute executable and database so client working directories are irrelevant.
+pub(super) fn configuration(database: &Path, brief: bool) -> Result<Value> {
+    let command = json!(std::env::current_exe()?);
+    let mut args = vec![
+        json!("--db"),
+        json!(std::path::absolute(database)?),
+        json!("mcp"),
+    ];
+    if brief {
+        args.extend([json!("--inspect-only"), json!("--brief")]);
+    }
+    let settings = json!({"mcpServers":{"ucg":{"command":command,"args":args}}});
+    let toml = format!(
+        "[mcp_servers.ucg]\ncommand = {command}\nargs = {}\n",
+        json!(args)
+    );
+    Ok(json!({"claude":settings,"antigravity":settings,"codex":toml}))
+}
+
 /// Keep the full CLI contract in structuredContent. The text view is for model input.
 fn compact_lookup(output: &mut Value) {
     let Some(matches) = output["matches"].as_array_mut() else {
@@ -105,7 +124,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
         "tools/list" => {
             let mut tools = vec![json!({
                 "name":"inspect",
-                "description":concat!("Batch declarations by label and name. Set against to a ",
+                "description":concat!("Pass items=[{label,name}] for declarations. Set against to a ",
                     "second label or calls=true for untyped call candidates. File indexes ",
                     "start at zero. Check source on fallback, using included source if sufficient."),
                 "annotations":{"readOnlyHint":true},

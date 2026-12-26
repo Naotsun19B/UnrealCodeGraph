@@ -5,12 +5,14 @@ mod inspect;
 mod mcp;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use ucg::index::maintenance;
 use ucg::{index, unit};
 
 /// Index Unreal C++ sources and inspect evidence offline.
@@ -21,6 +23,14 @@ struct Options {
     #[arg(long, global = true, default_value = "ucg.db")]
     db: PathBuf,
 
+    /// Write indexing progress to stderr.
+    #[arg(long, global = true)]
+    progress: bool,
+
+    /// Abort before committing if this file exists.
+    #[arg(long, global = true)]
+    cancel_file: Option<PathBuf>,
+
     /// Operation to perform.
     #[command(subcommand)]
     command: Command,
@@ -29,6 +39,66 @@ struct Options {
 /// Mutating commands are intentionally unavailable over MCP.
 #[derive(Subcommand)]
 enum Command {
+    /// Detect one project or plugin and index it.
+    Setup {
+        /// Persistent local label.
+        label: String,
+
+        /// Directory, project descriptor or plugin.
+        #[arg(default_value = ".")]
+        input: PathBuf,
+
+        /// Attach an already indexed engine.
+        #[arg(long)]
+        engine: Option<String>,
+    },
+
+    /// Report stored roots, shared indexes and disk usage.
+    List,
+
+    /// Check source freshness, analysis coverage and local environment.
+    Doctor {
+        /// Stored source root.
+        label: String,
+    },
+
+    /// Force a complete refresh with the original ownership.
+    Rebuild {
+        /// Stored source root.
+        label: String,
+    },
+
+    /// Delete one local snapshot with explicit confirmation.
+    Remove {
+        /// Label to remove.
+        label: String,
+
+        /// Confirm removing cached data.
+        #[arg(long, required = true)]
+        confirm: bool,
+    },
+
+    /// Poll a stored source tree until stopped. Run in a separate process.
+    Watch {
+        /// Stored source root.
+        label: String,
+
+        /// Seconds to wait between refreshes.
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u64).range(1..))]
+        interval: u64,
+
+        /// Exit after one pass.
+        #[arg(long)]
+        once: bool,
+    },
+
+    /// Print portable client settings without editing client files.
+    McpConfig {
+        /// Restrict the server to short batch investigations.
+        #[arg(long)]
+        brief: bool,
+    },
+
     /// List projects, plugins, matching engines and direct UBT translation units.
     Discover {
         /// Project, plugin, engine, directory or source file.
@@ -106,7 +176,7 @@ enum Command {
 #[derive(Subcommand, Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    /// Inspect analyzed symbols, impact, flow or overrides.
+    /// Inspect symbol, impact, flow, overrides, related, dependencies or history.
     Explore {
         /// Project label.
         label: String,
@@ -263,7 +333,108 @@ fn needs_source(result: &Value) -> bool {
 fn main() -> Result<()> {
     let options = Options::parse();
     let database = &options.db;
+    let refresh = |label: &str, source: &Path, engine: Option<&str>, force: bool| {
+        let mut timer = std::time::Instant::now();
+        index::refresh_with(
+            database,
+            label,
+            source,
+            engine,
+            force,
+            |phase, done, total| {
+                if let Some(path) = &options.cancel_file {
+                    anyhow::ensure!(!path.try_exists()?, "indexing cancelled");
+                }
+                if options.progress
+                    && (done == 0 || done == total || timer.elapsed() >= Duration::from_secs(1))
+                {
+                    eprintln!("{}", json!({"phase":phase,"done":done,"total":total}));
+                    timer = std::time::Instant::now();
+                }
+                Ok(())
+            },
+        )
+    };
     let result = match options.command {
+        Command::List => maintenance::list(database)?,
+        Command::Remove { label, confirm } => {
+            anyhow::ensure!(confirm, "confirmation required");
+            maintenance::remove(database, &label)?
+        }
+        Command::Rebuild { label } => {
+            let (source, engine) = maintenance::owner(database, &label)?;
+            refresh(&label, &source, engine.as_deref(), true)?
+        }
+        Command::Watch {
+            label,
+            interval,
+            once,
+        } => {
+            let (source, engine) = maintenance::owner(database, &label)?;
+            loop {
+                let result = refresh(&label, &source, engine.as_deref(), false)?;
+                if once {
+                    break result;
+                }
+                println!("{result}");
+                for _ in 0..interval {
+                    std::thread::sleep(Duration::from_secs(1));
+                    if let Some(path) = &options.cancel_file
+                        && path.try_exists()?
+                    {
+                        return Ok(());
+                    }
+                }
+                anyhow::ensure!(
+                    maintenance::owner(database, &label)? == (source.clone(), engine.clone()),
+                    "watch ownership changed"
+                );
+            }
+        }
+        Command::Doctor { label } => {
+            let mut result = maintenance::doctor(database, &label)?;
+            let root = Path::new(result["root"].as_str().context("missing root")?);
+            let discovery = discovery::discover(root, None, None);
+            result["environment"] =
+                discovery.unwrap_or_else(|error| json!({"error":error.to_string()}));
+            if let Some(engine) = result["engine"].as_str() {
+                let shared = maintenance::doctor(database, engine)?;
+                if shared["sources_fresh"] != true {
+                    result["fallback"] = json!(true);
+                }
+                result["shared"] = shared;
+            }
+            result
+        }
+        Command::Setup {
+            label,
+            input,
+            engine,
+        } => {
+            let report = discovery::discover(&input, None, None)?;
+            let source = if input.is_file() && input.extension().is_some_and(|ext| ext == "uplugin")
+            {
+                input
+            } else if report["projects"].as_array().is_some_and(Vec::is_empty) {
+                discovery::unique(&report, "plugins")?
+            } else {
+                discovery::unique(&report, "projects")?
+            };
+            if let Some(shared) = &engine {
+                let (root, _) = maintenance::owner(database, shared)?;
+                let build = root.join("Build/Build.version");
+                let version: Value = serde_json::from_str(&std::fs::read_to_string(build)?)?;
+                let association = report["association"].as_str().unwrap_or_default();
+                anyhow::ensure!(
+                    association.is_empty()
+                        || association
+                            == format!("{}.{}", version["MajorVersion"], version["MinorVersion"]),
+                    "engine association mismatch, inspect before using index"
+                );
+            }
+            refresh(&label, &source, engine.as_deref(), false)?
+        }
+        Command::McpConfig { brief } => mcp::configuration(database, brief)?,
         Command::Discover {
             input,
             engine_root,
@@ -273,7 +444,7 @@ fn main() -> Result<()> {
             label,
             source,
             engine,
-        } => index::refresh(database, &label, &source, engine.as_deref())?,
+        } => refresh(&label, &source, engine.as_deref(), false)?,
         Command::Analyze {
             label,
             source,

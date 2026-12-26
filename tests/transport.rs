@@ -26,6 +26,89 @@ fn run(database: &Path, arguments: &[&str]) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// Exercise the lifecycle from a descriptor without client configuration side effects.
+#[test]
+fn updates_projects_and_protects_shared_roots() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let database = root.join("index.db");
+    let engine = root.join("Engine");
+    fs::create_dir_all(engine.join("Build"))?;
+    fs::create_dir_all(engine.join("Source"))?;
+    fs::write(
+        engine.join("Build/Build.version"),
+        r#"{"MajorVersion":5,"MinorVersion":9}"#,
+    )?;
+    fs::write(engine.join("Source/Test.h"), "struct Common {};")?;
+    run(&database, &["index", "shared", engine.to_str().unwrap()])?;
+    let project = root.join("Example");
+    fs::create_dir(&project)?;
+    fs::write(
+        project.join("Test.uproject"),
+        r#"{"EngineAssociation":"5.9"}"#,
+    )?;
+    let file = project.join("Test.cpp");
+    fs::write(&file, "void Run(){}")?;
+    let setup = run(
+        &database,
+        &[
+            "setup",
+            "test",
+            project.to_str().unwrap(),
+            "--engine",
+            "shared",
+        ],
+    )?;
+    assert_eq!(setup["changed"], 1);
+    assert_eq!(
+        run(&database, &["list"])?["labels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let result = run(&database, &["query", "test", "Common"])?;
+    assert_eq!(result["matches"][0]["origin"], "shared");
+    assert!(
+        !command(&database)
+            .args(["remove", "shared", "--confirm"])
+            .output()?
+            .status
+            .success()
+    );
+    fs::write(&file, "void Updated(){}")?;
+    assert_eq!(run(&database, &["doctor", "test"])?["sources_fresh"], false);
+    assert!(
+        !command(&database)
+            .args(["rebuild", "test", "--cancel-file"])
+            .arg(&file)
+            .output()?
+            .status
+            .success()
+    );
+    assert_eq!(run(&database, &["watch", "test", "--once"])?["changed"], 1);
+    assert_eq!(
+        run(&database, &["rebuild", "test", "--progress"])?["generation"],
+        3
+    );
+    assert_eq!(run(&database, &["doctor", "test"])?["sources_fresh"], true);
+    let settings = run(&database, &["mcp-config", "--brief"])?;
+    assert_eq!(
+        settings["claude"]["mcpServers"]["ucg"]["args"][4],
+        "--brief"
+    );
+    assert!(
+        settings["codex"]
+            .as_str()
+            .unwrap()
+            .contains("[mcp_servers.ucg]")
+    );
+    run(&database, &["remove", "test", "--confirm"])?;
+    run(&database, &["remove", "shared", "--confirm"])?;
+    assert!(file.exists());
+    Ok(())
+}
+
 #[test]
 fn cached_path_has_call_locations_and_expires_after_edit() -> Result<()> {
     let directory = tempfile::tempdir()?;
