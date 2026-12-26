@@ -623,7 +623,69 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
         facts: Vec::new(),
     };
     extractor.walk(tree.root_node());
+    // Keep spelling separate from the actual configured DLL attributes reported by Clang.
+    let mut exports = BTreeMap::new();
+    for fact in &mut extractor.facts {
+        if fact["kind"] != "type" && fact["kind"] != "function" {
+            continue;
+        }
+        let start = fact["start"].as_u64().context("missing span")? as usize;
+        let end = fact["end"].as_u64().context("missing end")? as usize;
+        let prefix = source[start..end]
+            .split(['{', '(', ';'])
+            .next()
+            .unwrap_or_default();
+        let export = prefix
+            .split_whitespace()
+            .chain(
+                fact["attributes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .find(|token| {
+                token.ends_with("_API")
+                    && token.chars().all(|letter| {
+                        letter.is_ascii_uppercase() || letter.is_ascii_digit() || letter == '_'
+                    })
+            })
+            .map(str::to_owned);
+        let name = fact["name"].as_str().context("missing name")?.to_owned();
+        if let Some(token) = export {
+            if fact["kind"] == "type" {
+                exports.insert(name, token.clone());
+            }
+            fact["api_macro"] = json!(token);
+        } else if let Some((owner, _)) = name.rsplit_once("::")
+            && let Some(token) = exports.get(owner)
+        {
+            fact["owner_api_macro"] = json!(token);
+        }
+    }
     Ok((extractor.facts, tree.root_node().has_error()))
+}
+
+/// Evaluate a small, documented set of guards. All other expressions stay unknown.
+pub(crate) fn applies(conditions: &Value, editor: bool) -> Option<bool> {
+    let mut state = Some(true);
+    for condition in conditions.as_array()? {
+        let normalized = condition.as_str()?.split_whitespace().collect::<String>();
+        let enabled = match normalized.as_str() {
+            "if(Target.bBuildEditor)" | "if(Target.Type==TargetType.Editor)" => editor,
+            "if(!Target.bBuildEditor)" | "if(Target.Type!=TargetType.Editor)" => !editor,
+            "if(Target.Type==TargetType.Game)" => !editor,
+            "if(Target.Type!=TargetType.Game)" => editor,
+            _ => {
+                state = None;
+                continue;
+            }
+        };
+        if !enabled {
+            return Some(false);
+        }
+    }
+    state
 }
 
 /// Literal module rules are candidates. No C# or target code is executed.

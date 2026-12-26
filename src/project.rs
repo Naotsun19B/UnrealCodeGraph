@@ -196,13 +196,71 @@ fn dependencies(connection: &Connection, label: &str, name: &str) -> Result<Valu
         if let Ok(text) = source
             && blake3::hash(text.as_bytes()).to_hex().as_str() == hash
         {
-            modules
-                .push(json!({"path":path,"hash":hash,"rules":crate::syntax::dependencies(&text)}));
+            let mut rules = crate::syntax::dependencies(&text);
+            for rule in &mut rules {
+                rule["editor_guard"] = json!(crate::syntax::applies(&rule["conditions"], true));
+                rule["game_guard"] = json!(crate::syntax::applies(&rule["conditions"], false));
+            }
+            modules.push(json!({"path":path,"hash":hash,"rules":rules}));
         } else {
             modules.push(json!({"path":path,"status":"stale"}));
         }
     }
-    Ok(json!({"modules":modules,"evaluation":"syntax only","fallback":true}))
+    Ok(
+        json!({"modules":modules,"evaluation":"hypothetical Editor/Game guards only; null is unknown",
+        "fallback":true}),
+    )
+}
+
+/// Follow native naming conventions only for declarations carrying reflection attributes.
+fn reflection(connection: &Connection, label: &str, name: &str) -> Result<Value> {
+    let declarations = index::lookup_scope(connection, label, name, index::Scope::Declarations)?;
+    let mut links = Vec::new();
+    for fact in declarations["matches"].as_array().into_iter().flatten() {
+        if fact["stale"] == true {
+            continue;
+        }
+        for attribute in fact["attributes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !attribute.starts_with("UFUNCTION") && !attribute.starts_with("UPROPERTY") {
+                continue;
+            }
+            let mut native = Vec::new();
+            let qualifiers: Vec<_> = attribute.split(['(', ',', ')']).map(str::trim).collect();
+            for (suffix, markers) in [
+                (
+                    "_Implementation",
+                    &["BlueprintNativeEvent", "Server", "Client", "NetMulticast"][..],
+                ),
+                ("_Validate", &["WithValidation"][..]),
+            ] {
+                if markers.iter().any(|marker| qualifiers.contains(marker)) {
+                    let symbol = format!(
+                        "{}{suffix}",
+                        fact["name"].as_str().context("missing symbol")?
+                    );
+                    native.push(index::lookup_scope(
+                        connection,
+                        label,
+                        &symbol,
+                        index::Scope::Declarations,
+                    )?);
+                }
+            }
+            links.push(
+                json!({"name":fact["name"],"line":fact["line"],"attribute":attribute,
+                "path":fact["path"],"candidates":native}),
+            );
+        }
+    }
+    Ok(
+        json!({"declarations":declarations,"links":links,"fallback":true,
+        "blueprint_assets":"unverified","generated_code":"unverified"}),
+    )
 }
 
 /// Propagate a directly returned parameter or reference write through matching call sites.
@@ -286,9 +344,13 @@ pub fn explore_configured(
     configuration: Option<&str>,
 ) -> Result<Value> {
     ensure!(
-        configuration.is_none() || !matches!(mode, "related" | "history" | "dependencies"),
+        configuration.is_none()
+            || !matches!(mode, "related" | "history" | "dependencies" | "reflection"),
         "configuration only applies to analyzed units"
     );
+    if mode == "reflection" {
+        return reflection(connection, label, name);
+    }
     if mode == "related" {
         let mut candidates = index::lookup_scope(connection, label, name, index::Scope::Related)?;
         candidates["fallback"] = json!(true);
@@ -391,6 +453,34 @@ mod tests {
     use super::*;
     use crate::index;
     use std::fs;
+
+    /// A Blueprint event is a candidate connection, not proof that a graph implements it.
+    #[test]
+    fn reflection_keeps_exports_and_unknown_conditions() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("sample.db");
+        fs::write(
+            directory.path().join("Entry.h"),
+            "class SAMPLE_API Entry {public: UFUNCTION(BlueprintNativeEvent) void Run();
+             void Run_Implementation();};",
+        )?;
+        index::refresh(&database, "sample", directory.path(), None)?;
+        let result = reflection(&index::reader(&database)?, "sample", "Entry::Run")?;
+        assert_eq!(
+            result["links"][0]["candidates"][0]["matches"][0]["name"],
+            "Entry::Run_Implementation"
+        );
+        assert_eq!(
+            result["declarations"]["matches"][0]["owner_api_macro"],
+            "SAMPLE_API"
+        );
+        assert_eq!(
+            crate::syntax::applies(&json!(["if (Target.bBuildEditor)"]), false),
+            Some(false)
+        );
+        assert_eq!(crate::syntax::applies(&json!(["if (Unknown)"]), true), None);
+        Ok(())
+    }
 
     /// Mixed builds remain ambiguous unless the caller chooses one exact configuration.
     #[test]

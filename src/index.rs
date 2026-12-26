@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 10;
+const SYNTAX_REVISION: i64 = 11;
 
 /// Keep older path-based databases usable without an automatic multi-gigabyte migration.
 fn is_compact(connection: &Connection) -> Result<bool> {
@@ -471,6 +471,8 @@ fn differences(first: &Value, second: &Value) -> Value {
         "access",
         "conditions",
         "definition",
+        "api_macro",
+        "owner_api_macro",
         "template",
     ];
     json!(

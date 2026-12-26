@@ -121,6 +121,8 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
         for key in [
             "macro",
             "deprecated_setter",
+            "api_macro",
+            "owner_api_macro",
             "name",
             "access",
             "return",
