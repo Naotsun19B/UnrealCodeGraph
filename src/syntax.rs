@@ -42,9 +42,10 @@ static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
         r"END_(?:GLOBAL_SHADER_PARAMETER|UNIFORM_BUFFER)_STRUCT)|",
         r"RDG_(?:BUFFER|TEXTURE)_ACCESS(?:_DYNAMIC|_ARRAY)?|",
         r"SHADER_PARAMETER(?:_EX|_ARRAY(?:_EX)?|_SCALAR_ARRAY|_STRUCT_(?:INCLUDE|REF)|",
+        r"_DESCRIPTOR_RANGE|_RESOURCE_COLLECTION|_(?:RDG_)?UNIFORM_BLOCK|",
         r"_RDG_BUFFER_UPLOAD|_RDG_UNIFORM_BUFFER|_(?:STRUCT|TEXTURE|SAMPLER|SRV|UAV|",
         r"RDG_TEXTURE(?:_SRV|_NON_PIXEL_SRV|_UAV)?|RDG_BUFFER_(?:SRV|UAV))(?:_ARRAY)?)?)",
-        r"[ \t]*\(([^()\r\n]*)\)",
+        r"[ \t]*\(((?:[^()\r\n]|\([^(),\r\n]*\))*)\)",
     ))
     .expect("static declaration pattern")
 });
@@ -634,6 +635,8 @@ mod tests {
             "BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(ViewData, )\n",
             "SHADER_PARAMETER_STRUCT_INCLUDE(Other, Colour)\n",
             "SHADER_PARAMETER_RDG_TEXTURE_UAV_ARRAY(Texture, Output, [Limits::Count])\n",
+            "SHADER_PARAMETER_ARRAY(Vector, Offsets, [(Count + 3) / 4])\n",
+            "SHADER_PARAMETER_UNIFORM_BLOCK(Vector, Buffer, 8)\n",
             "RDG_BUFFER_ACCESS(Indirect, Mode)\nEND_GLOBAL_SHADER_PARAMETER_STRUCT()\n",
             "BEGIN_UNIFORM_BUFFER_STRUCT(Uniform, )\n",
             "SHADER_PARAMETER_RDG_UNIFORM_BUFFER(ViewData, View)\nEND_UNIFORM_BUFFER_STRUCT()\n",
@@ -651,6 +654,8 @@ mod tests {
             [
                 "ViewData::Colour",
                 "ViewData::Output",
+                "ViewData::Offsets",
+                "ViewData::Buffer",
                 "ViewData::Indirect",
                 "Uniform::View"
             ]
