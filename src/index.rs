@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 9;
+const SYNTAX_REVISION: i64 = 10;
 
 /// Keep older path-based databases usable without an automatic multi-gigabyte migration.
 fn is_compact(connection: &Connection) -> Result<bool> {
@@ -433,11 +433,11 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
     }
     let limit = match scope {
         Scope::All => {
-            filters.push_str(" AND facts.kind NOT IN ('derived','registration')");
+            filters.push_str(" AND facts.kind NOT IN ('derived','registration','event')");
             String::new()
         }
         Scope::Related => {
-            filters.push_str(" AND facts.kind IN ('derived','registration','type','field','function','dependency')");
+            filters.push_str(" AND facts.kind IN ('derived','registration','event','type','field','function','dependency')");
             format!(" LIMIT {}", MATCH_LIMIT + 1)
         }
         Scope::Declarations | Scope::Calls => {

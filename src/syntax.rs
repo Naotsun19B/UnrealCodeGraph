@@ -34,8 +34,10 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
 /// Only recognize complete, single-line invocations with known argument positions.
 static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"\b(SLATE_(?:BEGIN_ARGS|USER_ARGS|END_ARGS|ATTRIBUTE|ARGUMENT(?:_DEFAULT)?|",
+        r"\b(SLATE_(?:BEGIN_ARGS|USER_ARGS|END_ARGS|ATTRIBUTE(?:_DEPRECATED)?|",
+        r"ARGUMENT(?:_DEFAULT|_DEPRECATED)?|ITEMS_SOURCE_ARGUMENT|",
         r"EVENT(?:_DEPRECATED)?|DEFAULT_SLOT|NAMED_SLOT|STYLE_ARGUMENT|SLOT_ARGUMENT|",
+        r"DECLARE_WIDGET(?:_API)?|METADATA_TYPE|IM_TYPE_DATA|",
         r"SLOT_BEGIN_ARGS(?:_OneMixin|_TwoMixins|_ThreeMixins|_FourMixins)?|SLOT_END_ARGS)|",
         r"(?:BEGIN|END)_SHADER_PARAMETER_STRUCT|RENDER_TARGET_BINDING_SLOTS|",
         r"(?:BEGIN_(?:GLOBAL_SHADER_PARAMETER|UNIFORM_BUFFER)_STRUCT(?:_WITH_CONSTRUCTOR)?|",
@@ -82,6 +84,25 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
         let is_slate = kind.starts_with("SLATE_");
         let mut parts = arguments.split(',').map(str::trim);
         let first = parts.next().unwrap_or_default();
+        if matches!(
+            kind,
+            "SLATE_DECLARE_WIDGET"
+                | "SLATE_DECLARE_WIDGET_API"
+                | "SLATE_METADATA_TYPE"
+                | "SLATE_IM_TYPE_DATA"
+        ) {
+            // Give the invocation its own span so it cannot consume the following declaration.
+            let bytes = &mut masked[span.range()];
+            bytes.fill(b' ');
+            let placeholder = if kind == "SLATE_METADATA_TYPE" {
+                "int x;"
+            } else {
+                "int x;private:"
+            };
+            bytes[..placeholder.len()].copy_from_slice(placeholder.as_bytes());
+            macros.insert(span.start(), (kind, span.as_str()));
+            continue;
+        }
         let opening = match kind {
             "SLATE_BEGIN_ARGS" | "SLATE_USER_ARGS" => {
                 Some(("SLATE_END_ARGS", "FArguments", SLATE_OPEN))
@@ -276,6 +297,24 @@ impl Extractor<'_> {
             evidence["local_recovery"] = json!(node.has_error() || has_context_error);
         }
         let invocation = self.macros.get(&node.start_byte());
+        if let Some(&(kind, spelling)) = invocation
+            && matches!(
+                kind,
+                "SLATE_DECLARE_WIDGET"
+                    | "SLATE_DECLARE_WIDGET_API"
+                    | "SLATE_METADATA_TYPE"
+                    | "SLATE_IM_TYPE_DATA"
+            )
+            && matches!(node.kind(), "field_declaration" | "declaration")
+        {
+            evidence["kind"] = json!("macro_annotation");
+            evidence["name"] = json!(qualified(kind));
+            evidence["owner"] = json!(owner);
+            evidence["macro"] = json!(spelling);
+            evidence["end"] = json!(node.start_byte() + spelling.len());
+            self.facts.push(evidence);
+            return;
+        }
         if let Some(&(name, spelling)) = invocation
             && node.kind() == "field_declaration"
             && !spelling.starts_with("SLATE_BEGIN_ARGS")
@@ -285,6 +324,13 @@ impl Extractor<'_> {
         {
             evidence["name"] = json!(qualified(name));
             evidence["kind"] = json!("macro_member");
+            if spelling
+                .split('(')
+                .next()
+                .is_some_and(|kind| kind.ends_with("_DEPRECATED"))
+            {
+                evidence["deprecated_setter"] = json!(true);
+            }
             evidence["macro"] = json!(spelling);
             evidence["end"] = json!(node.start_byte() + spelling.len());
             self.facts.push(evidence);
@@ -419,11 +465,28 @@ impl Extractor<'_> {
                     evidence["kind"] = json!("call");
                     evidence["caller"] = json!(owner);
                     evidence["name"] = json!(text(function));
+                    if let Some((receiver, action)) = event_action(text(function)) {
+                        let mut event = evidence.clone();
+                        event["name"] = json!(receiver);
+                        event["kind"] = json!("event");
+                        event["action"] = json!(action);
+                        event["operation"] = json!(text(function));
+                        if let Some(arguments) = node.child_by_field_name("arguments")
+                            && let Some(target) = binding(text(function), text(arguments))
+                        {
+                            event["target"] = json!(target);
+                        }
+                        self.facts.push(event);
+                    }
                     if let Some(arguments) = node.child_by_field_name("arguments")
                         && let Some(target) = binding(text(function), text(arguments))
                     {
                         let mut relation = evidence.clone();
                         relation["kind"] = json!("registration");
+                        if let Some((receiver, action)) = event_action(text(function)) {
+                            relation["action"] = json!(action);
+                            relation["receiver"] = json!(receiver);
+                        }
                         relation["binding"] = json!(text(function));
                         relation["name"] = json!(target);
                         self.facts.push(relation);
@@ -463,7 +526,7 @@ impl Extractor<'_> {
                 continue;
             }
             if child.kind() == "access_specifier" {
-                visibility = text(child).trim_end_matches(':').into();
+                visibility = self.masked[child.byte_range()].trim_end_matches(':').into();
                 continue;
             }
             let mut branch = guard.clone();
@@ -483,6 +546,22 @@ impl Extractor<'_> {
     }
 }
 
+/// Receiver spelling identifies investigation candidates, never a runtime instance.
+fn event_action(function: &str) -> Option<(&str, &'static str)> {
+    let position = function.rfind(['.', '>'])?;
+    let operation = &function[position + 1..];
+    let action = match operation {
+        "AddDynamic" | "AddUniqueDynamic" | "BindDynamic" | "AddUObject" | "BindUObject"
+        | "BindSP" | "AddSP" | "BindRaw" | "AddRaw" | "BindStatic" | "AddStatic" | "AddLambda"
+        | "BindLambda" | "AddWeakLambda" | "BindWeakLambda" => "bind",
+        "Broadcast" | "Execute" | "ExecuteIfBound" => "invoke",
+        "RemoveDynamic" | "RemoveAll" | "Unbind" => "unbind",
+        _ => return None,
+    };
+    let receiver = function[..position].trim_end_matches('-').trim();
+    (!receiver.is_empty()).then_some((receiver, action))
+}
+
 /// Only accept explicitly named module classes or delegate targets.
 fn binding<'a>(function: &str, arguments: &'a str) -> Option<&'a str> {
     static METHOD: LazyLock<Regex> =
@@ -490,7 +569,8 @@ fn binding<'a>(function: &str, arguments: &'a str) -> Option<&'a str> {
     let method = function.rsplit(['.', '>', ':']).next()?;
     match method {
         "AddDynamic" | "AddUniqueDynamic" | "AddUObject" | "AddRaw" | "BindUObject" | "BindRaw"
-        | "BindDynamic" | "CreateUObject" | "CreateRaw" | "BindSP" | "AddSP" | "AddStatic" => {
+        | "BindDynamic" | "CreateUObject" | "CreateRaw" | "BindSP" | "AddSP" | "AddStatic"
+        | "BindStatic" | "CreateSP" | "CreateStatic" | "RemoveDynamic" => {
             METHOD.captures(arguments)?.get(1).map(|part| part.as_str())
         }
         "IMPLEMENT_MODULE" | "IMPLEMENT_GAME_MODULE" | "IMPLEMENT_PRIMARY_GAME_MODULE" => {
@@ -627,6 +707,49 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keep unbinding and invocation separate from registrations.
+    #[test]
+    fn indexes_delegate_lifecycle_without_inventing_lambda_targets() -> Result<()> {
+        let source="void Run(){OnReady.AddDynamic(this,&Actor::Ready);
+            OnReady.AddLambda([]{});OnReady.Broadcast();OnReady.RemoveDynamic(this,&Actor::Ready);}";
+        let (facts, _) = extract(&mut parser()?, source)?;
+        let events: Vec<_> = facts
+            .iter()
+            .filter(|fact| fact["kind"] == "event")
+            .collect();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0]["target"], "Actor::Ready");
+        assert!(events[1]["target"].is_null());
+        assert_eq!(events[2]["action"], "invoke");
+        assert_eq!(events[3]["action"], "unbind");
+        Ok(())
+    }
+
+    /// Widget macros can change visibility. Deprecated setters retain their physical spelling.
+    #[test]
+    fn slate_annotations_preserve_owner_access_and_guards() -> Result<()> {
+        let source = concat!(
+            "struct Widget { SLATE_DECLARE_WIDGET(Widget, Base)\nvoid Hidden();\npublic:\n",
+            "SLATE_BEGIN_ARGS(Widget) {}\nSLATE_ITEMS_SOURCE_ARGUMENT(int, Items)\n",
+            "#if EDITOR\nSLATE_ATTRIBUTE_DEPRECATED(int, Size, 5, \"use width, instead\")\n",
+            "#endif\nSLATE_END_ARGS()\n};"
+        );
+        let (facts, _) = extract(&mut parser()?, source)?;
+        let get = |name: &str| facts.iter().find(|fact| fact["name"] == name).unwrap();
+        assert_eq!(
+            get("Widget::SLATE_DECLARE_WIDGET")["kind"],
+            "macro_annotation"
+        );
+        assert_eq!(get("Widget::Hidden")["access"], "private");
+        assert_eq!(get("Widget::FArguments::Items")["kind"], "macro_member");
+        assert_eq!(get("Widget::FArguments::Size")["deprecated_setter"], true);
+        assert_eq!(
+            get("Widget::FArguments::Size")["conditions"][0],
+            "#if EDITOR"
+        );
+        Ok(())
+    }
 
     /// Array bounds and access modes are not member names.
     #[test]

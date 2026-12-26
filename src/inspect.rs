@@ -120,6 +120,7 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
         let mut row = json!({"file":file,"line":fact["line"],"kind":fact["kind"]});
         for key in [
             "macro",
+            "deprecated_setter",
             "name",
             "access",
             "return",
