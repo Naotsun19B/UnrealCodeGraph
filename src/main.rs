@@ -190,7 +190,10 @@ fn needs_source(result: &Value) -> bool {
     let fact = &result["matches"][0];
     result["status"] != "candidate"
         || fact["recovered"] == true
-        || matches!(fact["kind"].as_str(), Some("call" | "dependency"))
+        || matches!(
+            fact["kind"].as_str(),
+            Some("call" | "dependency" | "macro_member" | "macro_type")
+        )
         || fact["conditions"]
             .as_array()
             .is_some_and(|guard| !guard.is_empty())

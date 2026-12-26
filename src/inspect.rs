@@ -69,6 +69,7 @@ fn summarize(lookup: &Value, files: &mut Vec<String>) -> Value {
             });
         let mut row = json!({"file":file,"line":fact["line"],"kind":fact["kind"]});
         for key in [
+            "macro",
             "name",
             "access",
             "return",

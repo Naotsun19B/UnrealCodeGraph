@@ -1,5 +1,6 @@
 //! Extract conservative, byte-addressed candidates without a build configuration.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
@@ -11,7 +12,8 @@ use tree_sitter::{Node, Parser};
 static ANNOTATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\b(?:(?:UE_DEPRECATED|UCLASS|USTRUCT|UENUM|UFUNCTION|UPROPERTY|",
-        r"UINTERFACE|UPARAM|UMETA|GENERATED_(?:(?:UCLASS|USTRUCT|[UI]INTERFACE)_)?BODY)",
+        r"UINTERFACE|UPARAM|UMETA|RIGVM_METHOD|SHADER_USE_PARAMETER_STRUCT|",
+        r"GENERATED_(?:(?:UCLASS|USTRUCT|[UI]INTERFACE)_)?BODY)",
         r#"\s*\((?:[^()"\n]|"[^"]*"|\([^()]*\))*\)"#,
         r"|(?:[A-Z0-9_]+_API|FORCEINLINE|FORCENOINLINE|UE_FORCEINLINE_HINT|",
         r"UE_LIFETIMEBOUND|PRAGMA_(?:ENABLE|DISABLE)_DEPRECATION_WARNINGS|",
@@ -29,6 +31,95 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
     .expect("static C++ text pattern")
 });
 
+/// Only recognize complete, single-line invocations with known argument positions.
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\b(SLATE_(?:BEGIN_ARGS|END_ARGS|ATTRIBUTE|ARGUMENT|EVENT|DEFAULT_SLOT|NAMED_SLOT)|",
+        r"BEGIN_SHADER_PARAMETER_STRUCT|END_SHADER_PARAMETER_STRUCT|RENDER_TARGET_BINDING_SLOTS|",
+        r"SHADER_PARAMETER(?:_ARRAY|_TEXTURE|_SAMPLER|_SRV|_UAV|_RDG_TEXTURE|_RDG_BUFFER_SRV)?)",
+        r"[ \t]*\(([^()\r\n]*)\)",
+    ))
+    .expect("static declaration pattern")
+});
+
+/// Placeholders keep the surrounding C++ scope and Slate initializer list parseable.
+const SLATE_OPEN: &str = "struct F{F()";
+
+/// Start of the synthetic constructor inside the Slate placeholder.
+const CONSTRUCTOR_OFFSET: usize = "struct F{".len();
+
+/// Original symbol and invocation for a parser placeholder.
+type Macros<'a> = BTreeMap<usize, (&'a str, &'a str)>;
+
+/// Never infer a member from an unpaired block or unfamiliar argument syntax.
+fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
+    let mut macros = BTreeMap::new();
+    let mut block = Vec::new();
+    let mut protected = PROTECTED.find_iter(source).peekable();
+    for captures in DECLARATION.captures_iter(source) {
+        let span = captures.get(0).expect("full match");
+        while protected
+            .next_if(|part| part.end() <= span.start())
+            .is_some()
+        {}
+        if protected
+            .peek()
+            .is_some_and(|part| part.start() <= span.start())
+        {
+            continue;
+        }
+
+        let kind = captures.get(1).expect("macro name").as_str();
+        let arguments = captures.get(2).expect("macro arguments").as_str();
+        let is_slate = kind.starts_with("SLATE_");
+        let mut parts = arguments.split(',').map(str::trim);
+        let first = parts.next().unwrap_or_default();
+        let (name, replacement) = match kind {
+            "SLATE_BEGIN_ARGS" | "BEGIN_SHADER_PARAMETER_STRUCT" => {
+                block.clear();
+                if is_slate {
+                    ("FArguments", SLATE_OPEN)
+                } else {
+                    (first, "struct F{")
+                }
+            }
+            "SLATE_END_ARGS" | "END_SHADER_PARAMETER_STRUCT" => ("", "};"),
+            "RENDER_TARGET_BINDING_SLOTS" => ("RenderTargets", "int x;"),
+            _ => (parts.next().unwrap_or_default(), "int x;"),
+        };
+        if block.is_empty() && !replacement.starts_with("struct") {
+            continue;
+        }
+        if block
+            .first()
+            .is_some_and(|&(slate, _, _, _)| slate != is_slate)
+        {
+            continue;
+        }
+        if replacement != "};"
+            && (name.is_empty()
+                || !name
+                    .chars()
+                    .all(|character| character == '_' || character.is_alphanumeric()))
+        {
+            continue;
+        }
+        block.push((is_slate, span, name, replacement));
+        if replacement != "};" {
+            continue;
+        }
+        for (_, invocation, symbol, placeholder) in block.drain(..) {
+            let bytes = &mut masked[invocation.range()];
+            bytes.fill(b' ');
+            bytes[..placeholder.len()].copy_from_slice(placeholder.as_bytes());
+            if !symbol.is_empty() {
+                macros.insert(invocation.start(), (symbol, invocation.as_str()));
+            }
+        }
+    }
+    macros
+}
+
 /// The parser and per-file evidence are reused between recursive visits.
 struct Extractor<'a> {
     /// Original UTF-8 bytes before masking.
@@ -39,6 +130,9 @@ struct Extractor<'a> {
 
     /// Annotations indexed by starting byte.
     attributes: Vec<(usize, usize)>,
+
+    /// Original names replace synthetic identifiers in the graph.
+    macros: Macros<'a>,
 
     /// Candidate graph for this file.
     facts: Vec<Value>,
@@ -79,12 +173,29 @@ impl Extractor<'_> {
         let mut evidence = json!({"line":position.row+1,"column":position.column+1,
             "start":node.start_byte(),"end":node.end_byte(),"conditions":conditions,
             "access":access,"resolution":"candidate"});
+        let invocation = self.macros.get(&node.start_byte());
+        if let Some(&(name, spelling)) = invocation
+            && node.kind() == "field_declaration"
+            && !spelling.starts_with("SLATE_BEGIN_ARGS")
+            && !spelling.starts_with("BEGIN_SHADER_PARAMETER_STRUCT")
+        {
+            evidence["name"] = json!(qualified(name));
+            evidence["kind"] = json!("macro_member");
+            evidence["macro"] = json!(spelling);
+            evidence["end"] = json!(node.start_byte() + spelling.len());
+            self.facts.push(evidence);
+            return;
+        }
         match node.kind() {
             "namespace_definition" | "class_specifier" | "struct_specifier" | "enum_specifier" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    scope = qualified(text(name));
+                    scope = qualified(invocation.map_or_else(|| text(name), |entry| entry.0));
                     if node.kind() != "namespace_definition" {
                         evidence["kind"] = json!("type");
+                        if let Some((_, spelling)) = invocation {
+                            evidence["kind"] = json!("macro_type");
+                            evidence["macro"] = json!(spelling);
+                        }
                         evidence["name"] = json!(scope);
                         evidence["attributes"] = json!(self.metadata(node.start_byte()));
                         let mut cursor = node.walk();
@@ -105,6 +216,24 @@ impl Extractor<'_> {
                 }
             }
             "function_definition" | "declaration" | "field_declaration" => {
+                if node
+                    .start_byte()
+                    .checked_sub(CONSTRUCTOR_OFFSET)
+                    .and_then(|start| self.macros.get(&start))
+                    .is_some_and(|entry| entry.1.starts_with("SLATE_BEGIN_ARGS"))
+                {
+                    // Skip only the invented signature. Initializers may contain real calls.
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        if matches!(
+                            child.kind(),
+                            "field_initializer_list" | "compound_statement"
+                        ) {
+                            self.visit(child, owner, conditions, access);
+                        }
+                    }
+                    return;
+                }
                 if let Some(mut declarator) = node.child_by_field_name("declarator") {
                     while declarator.kind() != "function_declarator" {
                         let Some(inner) = declarator.child_by_field_name("declarator") else {
@@ -205,12 +334,14 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
             }
         }
     }
+    let macros = declarations(source, &mut masked);
     let masked = String::from_utf8(masked)?;
     let tree = parser.parse(&masked, None).context("parser cancelled")?;
     let mut extractor = Extractor {
         source,
         masked: &masked,
         attributes,
+        macros,
         facts: Vec::new(),
     };
     extractor.visit(tree.root_node(), "", &[], "");
@@ -244,6 +375,50 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Generated scopes must not introduce placeholder functions or erase physical evidence.
+    #[test]
+    fn keeps_slate_shader_and_rigvm_declarations_distinct() -> Result<()> {
+        let source = concat!(
+            "struct Widget { SLATE_BEGIN_ARGS(Widget) : _Enabled(default_value()) {}\n",
+            "SLATE_ATTRIBUTE(bool, Enabled)\nSLATE_EVENT(FAction, Click)\n",
+            "SLATE_END_ARGS()\nRIGVM_METHOD() virtual void Run(); };\n",
+            "struct Pass { SHADER_USE_PARAMETER_STRUCT(Pass, Parent)\n",
+            "BEGIN_SHADER_PARAMETER_STRUCT(Inputs, )\n",
+            "SHADER_PARAMETER_ARRAY(float, Scale, [4])\n",
+            "RENDER_TARGET_BINDING_SLOTS()\nEND_SHADER_PARAMETER_STRUCT() };\n",
+            "// SLATE_BEGIN_ARGS(Ignore) SLATE_EVENT(FAction, Fake) SLATE_END_ARGS()\n",
+        );
+        let (facts, has_errors) = extract(&mut parser()?, source)?;
+        assert!(!has_errors, "{facts:?}");
+        for (name, line) in [
+            ("Widget::FArguments::Enabled", 2),
+            ("Widget::FArguments::Click", 3),
+            ("Pass::Inputs::Scale", 8),
+            ("Pass::Inputs::RenderTargets", 9),
+        ] {
+            let member = facts.iter().find(|fact| fact["name"] == name).unwrap();
+            assert_eq!(member["kind"], "macro_member");
+            assert_eq!(member["line"], line);
+            let start = member["start"].as_u64().unwrap() as usize;
+            let end = member["end"].as_u64().unwrap() as usize;
+            assert_eq!(member["macro"], &source[start..end]);
+        }
+        assert!(facts.iter().any(|fact| fact["name"] == "default_value"));
+        let functions: Vec<_> = facts
+            .iter()
+            .filter(|fact| fact["kind"] == "function")
+            .collect();
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0]["name"], "Widget::Run");
+        assert_eq!(functions[0]["attributes"], json!(["RIGVM_METHOD()"]));
+        assert!(
+            !facts
+                .iter()
+                .any(|fact| fact["name"] == "Ignore::FArguments::Fake")
+        );
+        Ok(())
+    }
 
     /// Mask reflection syntax without shifting evidence or erasing the export macro definition.
     #[test]

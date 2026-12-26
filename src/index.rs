@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 2;
+const SYNTAX_REVISION: i64 = 3;
 
 /// SQLite matches expression indexes by spelling. Keep both expressions in sync.
 fn suffix_component(position: usize) -> String {
@@ -386,7 +386,7 @@ fn lookup_sql(name: &str, scope: Scope) -> String {
             filters.push_str(if scope == Scope::Calls {
                 " AND facts.kind='call'"
             } else {
-                " AND facts.kind IN ('type','field','function')"
+                " AND facts.kind IN ('type','field','function','macro_member','macro_type')"
             });
             format!(" LIMIT {}", MATCH_LIMIT + 1)
         }
