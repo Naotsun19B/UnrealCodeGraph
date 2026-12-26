@@ -17,12 +17,12 @@ fn remap(ids: &[usize], value: &Value) -> Result<usize> {
 }
 
 /// Local linkage never crosses files. Retain type differences even for matching USRs.
-fn combine(connection: &Connection, label: &str) -> Result<Value> {
+fn combine(connection: &Connection, label: &str, configuration: Option<&str>) -> Result<Value> {
     let mut statement = connection.prepare(
         "SELECT path,config,count(*) OVER(PARTITION BY path)
-         FROM units WHERE label=? ORDER BY path,config",
+         FROM units WHERE label=?1 AND (?2 IS NULL OR config=?2) ORDER BY path,config",
     )?;
-    let mut rows = statement.query([label])?;
+    let mut rows = statement.query(rusqlite::params![label, configuration])?;
     let mut symbols = Vec::<Value>::new();
     let mut identities = BTreeMap::new();
     let mut calls = Vec::new();
@@ -95,8 +95,20 @@ fn combine(connection: &Connection, label: &str) -> Result<Value> {
 
 /// Return static paths with per-source provenance and explicit coverage gaps.
 pub fn trace(connection: &Connection, label: &str, from: &str, to: &str) -> Result<Value> {
-    let report = combine(connection, label)?;
+    trace_configured(connection, label, from, to, None)
+}
+
+/// Never substitute a different configuration when a fingerprint was supplied.
+pub fn trace_configured(
+    connection: &Connection,
+    label: &str,
+    from: &str,
+    to: &str,
+    configuration: Option<&str>,
+) -> Result<Value> {
+    let report = combine(connection, label, configuration)?;
     let mut result = graph::path(&report, from, to)?;
+    result["configuration_filter"] = json!(configuration);
     result["skipped"] = report["skipped"].clone();
     result["scope"] = json!("analyzed units only, build compatibility unverified");
     result["fallback"] = json!(true);
@@ -241,6 +253,21 @@ fn dependencies_of_parameter(report: &Value, seed: usize) -> Result<Vec<Value>> 
 
 /// Inspect direct argument dependencies or walk callers transitively, stopping at cycles.
 pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> Result<Value> {
+    explore_configured(connection, label, mode, name, None)
+}
+
+/// Select an exact semantic configuration. Syntax-only queries have no build context.
+pub fn explore_configured(
+    connection: &Connection,
+    label: &str,
+    mode: &str,
+    name: &str,
+    configuration: Option<&str>,
+) -> Result<Value> {
+    ensure!(
+        configuration.is_none() || !matches!(mode, "related" | "history" | "dependencies"),
+        "configuration only applies to analyzed units"
+    );
     if mode == "related" {
         let mut candidates = index::lookup_scope(connection, label, name, index::Scope::Related)?;
         candidates["fallback"] = json!(true);
@@ -256,7 +283,7 @@ pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> 
         matches!(mode, "impact" | "flow" | "symbol" | "overrides"),
         "unknown mode"
     );
-    let report = combine(connection, label)?;
+    let report = combine(connection, label, configuration)?;
     let symbols = report["declarations"]
         .as_array()
         .context("missing symbols")?;
@@ -328,13 +355,12 @@ pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> 
     } else {
         "static"
     };
-    Ok(
-        json!({"status":status,"seeds":seeds,"symbols":selected,"edges":edges,
+    Ok(json!({"status":status,"configuration_filter":configuration,
+        "seeds":seeds,"symbols":selected,"edges":edges,
         "transfers":writes,"dependencies":dependencies,
         "unresolved":unresolved,"skipped":report["skipped"],
         "scope":"analyzed units only, direct dependencies, zero-based parameters",
-        "runtime":"unverified","fallback":true}),
-    )
+        "runtime":"unverified","fallback":true}))
 }
 
 #[cfg(test)]
@@ -342,6 +368,42 @@ mod tests {
     use super::*;
     use crate::index;
     use std::fs;
+
+    /// Mixed builds remain ambiguous unless the caller chooses one exact configuration.
+    #[test]
+    fn filters_mutually_exclusive_builds() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let source = folder.path().join("Build.cpp");
+        let database = folder.path().join("test.db");
+        fs::write(
+            &source,
+            "void End(){} void Start(){\n#if FEATURE\nEnd();\n#endif\n}",
+        )?;
+        index::refresh(&database, "sample", &source, None)?;
+        let enabled = unit::analyze(&database, "sample", &source, &["-DFEATURE=1".into()])?;
+        let disabled = unit::analyze(&database, "sample", &source, &["-DFEATURE=0".into()])?;
+        let reader = index::reader(&database)?;
+        let path = |config| trace_configured(&reader, "sample", "Start", "End", config);
+        assert_eq!(path(None)?["skipped"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            path(enabled["configuration"].as_str())?["status"],
+            "static_path"
+        );
+        assert_eq!(
+            path(disabled["configuration"].as_str())?["status"],
+            "not_found_in_scope"
+        );
+        assert_eq!(path(Some("missing"))?["status"], "unverified");
+        let impact = explore_configured(
+            &reader,
+            "sample",
+            "impact",
+            "End",
+            enabled["configuration"].as_str(),
+        )?;
+        assert_eq!(impact["edges"].as_array().unwrap().len(), 1);
+        Ok(())
+    }
 
     /// Do not extrapolate across a missing engine installation.
     #[test]

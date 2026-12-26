@@ -194,6 +194,10 @@ enum Request {
 
         /// Qualified symbol.
         name: String,
+
+        /// Exact analysis fingerprint for semantic queries.
+        #[arg(long)]
+        configuration: Option<String>,
     },
 
     /// Find a path across analyzed translation units.
@@ -206,6 +210,10 @@ enum Request {
 
         /// Destination function.
         to: String,
+
+        /// Exact analysis fingerprint shared by the selected sources.
+        #[arg(long)]
+        configuration: Option<String>,
     },
 
     /// Inspect declarations, call sites or version changes. Pass one JSON object per item.
@@ -276,10 +284,24 @@ fn execute(database: &Path, query: &Request, brief: bool) -> Result<Value> {
     let mut connection = index::reader(database)?;
     let snapshot = connection.transaction()?;
     let mut result = match query {
-        Request::Explore { label, mode, name } => {
-            ucg::project::explore(&snapshot, label, mode, name)?
-        }
-        Request::Trace { label, from, to } => ucg::project::trace(&snapshot, label, from, to)?,
+        Request::Explore {
+            label,
+            mode,
+            name,
+            configuration,
+        } => ucg::project::explore_configured(
+            &snapshot,
+            label,
+            mode,
+            name,
+            configuration.as_deref(),
+        )?,
+        Request::Trace {
+            label,
+            from,
+            to,
+            configuration,
+        } => ucg::project::trace_configured(&snapshot, label, from, to, configuration.as_deref())?,
         Request::Inspect { items } => inspect::batch(&snapshot, items, brief)?,
         Request::Path {
             label,

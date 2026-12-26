@@ -94,10 +94,17 @@ fn model_text(query: &Request, output: &Value) -> String {
 
 /// Build a strict object schema for a string-only query.
 fn tool(name: &str, description: &str, keys: &[&str]) -> Value {
-    let properties: Map<String, Value> = keys
+    let mut properties: Map<String, Value> = keys
         .iter()
         .map(|key| (key.to_string(), json!({"type":"string","minLength":1})))
         .collect();
+    if matches!(name, "trace" | "explore") {
+        properties.insert(
+            "configuration".into(),
+            json!({"type":"string","minLength":1,
+            "description":"Optional exact analysis fingerprint for semantic queries only"}),
+        );
+    }
     json!({"name":name,"description":description,"annotations":{"readOnlyHint":true},
         "inputSchema":{"type":"object","properties":properties,"required":keys,"additionalProperties":false}})
 }
