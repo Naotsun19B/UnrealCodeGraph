@@ -44,6 +44,17 @@ runtime receiver. Flow tracks supported static transfers and can miss aliases.
 Use `--configuration` with semantic explore or trace to select a fingerprint.
 A `#ID` is local to the corresponding report.
 
+## Inspect a Blueprint
+
+Run `ucg blueprint "Content/MyActor.uasset"` on a trusted uncooked standalone
+editor package (UE4 version 522 and UE5 version 1004 or 1012–1018, little endian,
+up to 256 MiB). No editor, project build or text export is needed.
+`call_nodes` contains typed FunctionReference fields from K2Node_CallFunction
+exports. `function_imports` are separate package dependencies. Inspect `skipped`
+for unreadable nodes. Missing nodes cannot prove absence. Derived node types,
+runtime execution, custom versions of the layout and cooked containers are
+outside this reader's scope.
+
 ## Analyze trusted sources
 
 Clang reports `indirect_candidates` for bounded immutable function-pointer

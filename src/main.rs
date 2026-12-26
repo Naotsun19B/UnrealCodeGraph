@@ -2,6 +2,7 @@
 
 mod artifacts;
 mod batch;
+mod blueprint;
 mod discovery;
 mod inspect;
 mod mcp;
@@ -53,6 +54,12 @@ enum Command {
         /// Attach an already indexed engine.
         #[arg(long)]
         engine: Option<String>,
+    },
+
+    /// Inspect serialized call nodes in a trusted uncooked UE5 asset.
+    Blueprint {
+        /// Local .uasset package.
+        asset: PathBuf,
     },
 
     /// Check generated UHT and optional Blueprint text evidence for a reflected function.
@@ -439,6 +446,7 @@ fn main() -> Result<()> {
     };
     let result = match options.command {
         Command::List => maintenance::list(database)?,
+        Command::Blueprint { asset } => blueprint::inspect(&asset)?,
         Command::CheckReflection {
             label,
             name,
