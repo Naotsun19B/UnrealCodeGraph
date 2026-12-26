@@ -164,7 +164,10 @@ namespace
 		{
 			if (const auto* parameter = formal(expression))
 			{
-				return Object{{"parameter", parameter->getFunctionScopeIndex()}};
+				return Object{
+					{"parameter", parameter->getFunctionScopeIndex()},
+					{"reference", parameter->getType()->isLValueReferenceType()}
+				};
 			}
 
 			if (const auto* nested = llvm::dyn_cast<CallExpr>(expression->IgnoreParenImpCasts()))

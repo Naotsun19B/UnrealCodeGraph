@@ -81,8 +81,31 @@ fn validate(report: &mut Value) -> Result<()> {
     }
 
     let count = declarations.len() as u64;
+    for transfer in report["transfers"]
+        .as_array()
+        .context("missing transfers")?
+    {
+        ensure!(
+            transfer["caller"].as_u64().is_some_and(|id| id < count),
+            "invalid transfer source"
+        );
+        check_location(&transfer["location"], &files)?;
+        if let Some(call) = transfer["from"].get("call") {
+            check_location(call, &files)?;
+        }
+    }
+    if !is_complete {
+        report["transfers"] = json!([]);
+    }
     for call in report["calls"].as_array_mut().context("missing calls")? {
         check_location(&call["location"], &files)?;
+        if let Some(arguments) = call["arguments"].as_array() {
+            for argument in arguments {
+                if let Some(nested) = argument.get("call") {
+                    check_location(nested, &files)?;
+                }
+            }
+        }
         for key in ["caller", "target"] {
             if let Some(identifier) = call.get(key) {
                 ensure!(
@@ -92,6 +115,7 @@ fn validate(report: &mut Value) -> Result<()> {
             }
         }
         if !is_complete || call["target"].is_null() {
+            call["arguments"] = Value::Null;
             call["target"] = Value::Null;
             call["resolution"] = json!("unresolved");
             call["reason"] = json!(if is_complete {

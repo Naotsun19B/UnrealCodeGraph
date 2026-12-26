@@ -172,6 +172,73 @@ fn dependencies(connection: &Connection, label: &str, name: &str) -> Result<Valu
     Ok(json!({"modules":modules,"evaluation":"syntax only","fallback":true}))
 }
 
+/// Propagate a directly returned parameter or reference write through matching call sites.
+/// Each summary is scoped to one function and the actual argument at that specific site.
+fn dependencies_of_parameter(report: &Value, seed: usize) -> Result<Vec<Value>> {
+    let mut incoming = BTreeMap::<u64, Vec<&Value>>::new();
+    for edge in report["calls"].as_array().context("missing calls")? {
+        if let Some(target) = edge["target"].as_u64()
+            && edge["virtual"] == false
+            && edge["caller"].is_u64()
+        {
+            incoming.entry(target).or_default().push(edge);
+        }
+    }
+    let mut consumers = BTreeMap::<(u64, String), Vec<&Value>>::new();
+    let mut pending = VecDeque::new();
+    for transfer in report["transfers"]
+        .as_array()
+        .context("missing transfers")?
+    {
+        let caller = transfer["caller"].as_u64().context("missing owner")?;
+        if let Some(input) = transfer["from"]["parameter"].as_u64() {
+            pending.push_back((
+                caller,
+                input,
+                transfer["to"].clone(),
+                vec![transfer["location"].clone()],
+            ));
+        } else if let Some(call) = transfer["from"].get("call") {
+            consumers
+                .entry((caller, call.to_string()))
+                .or_default()
+                .push(transfer);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut dependencies = Vec::new();
+    while let Some((callee, input, output, locations)) = pending.pop_front() {
+        if !seen.insert((callee, input, output.to_string())) {
+            continue;
+        }
+        if callee == seed as u64 {
+            dependencies.push(json!({"parameter":input,"to":output,"evidence":locations}));
+        }
+        for edge in incoming.get(&callee).into_iter().flatten() {
+            let owner = edge["caller"].as_u64().context("missing caller")?;
+            let Some(source) = edge["arguments"][input as usize]["parameter"].as_u64() else {
+                continue;
+            };
+            let mut evidence = locations.clone();
+            evidence.push(edge["location"].clone());
+            if let Some(index) = output.as_u64() {
+                let argument = &edge["arguments"][index as usize];
+                if argument["reference"] == true {
+                    pending.push_back((owner, source, argument["parameter"].clone(), evidence));
+                }
+            } else if output == "return" {
+                let key = (owner, edge["location"].to_string());
+                for transfer in consumers.get(&key).into_iter().flatten() {
+                    let mut chain = evidence.clone();
+                    chain.push(transfer["location"].clone());
+                    pending.push_back((owner, source, transfer["to"].clone(), chain));
+                }
+            }
+        }
+    }
+    Ok(dependencies)
+}
+
 /// Inspect direct argument dependencies or walk callers transitively, stopping at cycles.
 pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> Result<Value> {
     if mode == "related" {
@@ -245,6 +312,11 @@ pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> 
             }
         }
     }
+    let dependencies = if is_unique && mode == "flow" {
+        dependencies_of_parameter(&report, seeds[0])?
+    } else {
+        Vec::new()
+    };
     let selected: Vec<_> = seen
         .iter()
         .map(|&id| json!({"id":id,"symbol":symbols[id]}))
@@ -258,7 +330,8 @@ pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> 
     };
     Ok(
         json!({"status":status,"seeds":seeds,"symbols":selected,"edges":edges,
-        "transfers":writes,"unresolved":unresolved,"skipped":report["skipped"],
+        "transfers":writes,"dependencies":dependencies,
+        "unresolved":unresolved,"skipped":report["skipped"],
         "scope":"analyzed units only, direct dependencies, zero-based parameters",
         "runtime":"unverified","fallback":true}),
     )
@@ -314,6 +387,8 @@ mod tests {
         fs::write(
             &first,
             "int Middle(int); static int Local(){return 1;}
+            void Write(int,int&); void Forward(int& result,int value){Write(value,result);}
+            void Copy(int result,int value){Write(value,result);}
             int Start(int value){return Middle(value);}",
         )?;
         fs::write(
@@ -351,6 +426,22 @@ mod tests {
         let write = explore(&reader, "demo", "flow", "Write")?;
         assert_eq!(write["transfers"][0]["to"], 1);
         assert_eq!(write["transfers"][0]["from"]["parameter"], 0);
+        let forwarded = explore(&reader, "demo", "flow", "Forward")?;
+        assert_eq!(forwarded["dependencies"][0]["parameter"], 1);
+        assert_eq!(forwarded["dependencies"][0]["to"], 0);
+        assert_eq!(
+            explore(&reader, "demo", "flow", "Copy")?["dependencies"],
+            json!([])
+        );
+        let chain = explore(&reader, "demo", "flow", "Start")?;
+        assert_eq!(chain["dependencies"][0]["to"], "return");
+        assert_eq!(
+            chain["dependencies"][0]["evidence"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
         assert_eq!(
             explore(&reader, "demo", "overrides", "Base::Run")?["seeds"]
                 .as_array()
