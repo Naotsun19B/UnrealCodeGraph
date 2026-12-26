@@ -1,0 +1,24 @@
+UnrealCodeGraph Windows x64
+
+The MIT license in LICENSE covers original UnrealCodeGraph code. Dependencies
+retain their own licenses. Keep this file, the licenses directory and the
+notices in lib/clang/20/include with the extracted distribution.
+
+LLVM and Clang 20.1.8
+https://github.com/llvm/llvm-project/tree/llvmorg-20.1.8
+See licenses/llvm.txt and licenses/clang.txt for the Apache License 2.0
+with LLVM exceptions, earlier terms and third-party notices. The package
+includes linked libraries and Clang resource headers.
+
+Tree-sitter 0.25.10 and tree-sitter-cpp 0.23.4
+https://github.com/tree-sitter/tree-sitter/tree/v0.25.10
+https://github.com/tree-sitter/tree-sitter-cpp/tree/v0.23.4
+See the corresponding MIT texts in licenses/.
+
+Rust dependencies
+See licenses/dependencies.json for the target-specific Cargo inventory,
+including build and test dependencies. Each entry lists its notice files.
+The SQLite amalgamation is bundled through libsqlite3-sys.
+https://sqlite.org/copyright.html
+
+The package does not include Unreal Engine, Windows SDK or project sources.
