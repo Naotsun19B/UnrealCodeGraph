@@ -37,8 +37,13 @@ static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(SLATE_(?:BEGIN_ARGS|USER_ARGS|END_ARGS|ATTRIBUTE|ARGUMENT(?:_DEFAULT)?|",
         r"EVENT(?:_DEPRECATED)?|DEFAULT_SLOT|NAMED_SLOT|STYLE_ARGUMENT|SLOT_ARGUMENT|",
         r"SLOT_BEGIN_ARGS(?:_OneMixin|_TwoMixins|_ThreeMixins|_FourMixins)?|SLOT_END_ARGS)|",
-        r"BEGIN_SHADER_PARAMETER_STRUCT|END_SHADER_PARAMETER_STRUCT|RENDER_TARGET_BINDING_SLOTS|",
-        r"SHADER_PARAMETER(?:_ARRAY|_TEXTURE|_SAMPLER|_SRV|_UAV|_RDG_TEXTURE|_RDG_BUFFER_SRV)?)",
+        r"(?:BEGIN|END)_SHADER_PARAMETER_STRUCT|RENDER_TARGET_BINDING_SLOTS|",
+        r"(?:BEGIN_(?:GLOBAL_SHADER_PARAMETER|UNIFORM_BUFFER)_STRUCT(?:_WITH_CONSTRUCTOR)?|",
+        r"END_(?:GLOBAL_SHADER_PARAMETER|UNIFORM_BUFFER)_STRUCT)|",
+        r"RDG_(?:BUFFER|TEXTURE)_ACCESS(?:_DYNAMIC|_ARRAY)?|",
+        r"SHADER_PARAMETER(?:_EX|_ARRAY(?:_EX)?|_SCALAR_ARRAY|_STRUCT_(?:INCLUDE|REF)|",
+        r"_RDG_BUFFER_UPLOAD|_RDG_UNIFORM_BUFFER|_(?:STRUCT|TEXTURE|SAMPLER|SRV|UAV|",
+        r"RDG_TEXTURE(?:_SRV|_NON_PIXEL_SRV|_UAV)?|RDG_BUFFER_(?:SRV|UAV))(?:_ARRAY)?)?)",
         r"[ \t]*\(([^()\r\n]*)\)",
     ))
     .expect("static declaration pattern")
@@ -83,6 +88,13 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
             "BEGIN_SHADER_PARAMETER_STRUCT" => {
                 Some(("END_SHADER_PARAMETER_STRUCT", first, "struct F{"))
             }
+            "BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT"
+            | "BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR" => {
+                Some(("END_GLOBAL_SHADER_PARAMETER_STRUCT", first, "struct F{"))
+            }
+            "BEGIN_UNIFORM_BUFFER_STRUCT" | "BEGIN_UNIFORM_BUFFER_STRUCT_WITH_CONSTRUCTOR" => {
+                Some(("END_UNIFORM_BUFFER_STRUCT", first, "struct F{"))
+            }
             slot if slot.starts_with("SLATE_SLOT_BEGIN_ARGS") => {
                 Some(("SLATE_SLOT_END_ARGS", "FSlotArguments", "struct F{"))
             }
@@ -96,7 +108,11 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
             continue;
         };
         let (name, replacement) = match kind {
-            "SLATE_END_ARGS" | "SLATE_SLOT_END_ARGS" | "END_SHADER_PARAMETER_STRUCT" => {
+            "SLATE_END_ARGS"
+            | "SLATE_SLOT_END_ARGS"
+            | "END_SHADER_PARAMETER_STRUCT"
+            | "END_GLOBAL_SHADER_PARAMETER_STRUCT"
+            | "END_UNIFORM_BUFFER_STRUCT" => {
                 if kind != *end {
                     blocks.clear();
                     continue;
@@ -105,6 +121,11 @@ fn declarations<'a>(source: &'a str, masked: &mut [u8]) -> Macros<'a> {
             }
             "SLATE_EVENT_DEPRECATED" => (parts.nth(2).unwrap_or_default(), "int x;"),
             "RENDER_TARGET_BINDING_SLOTS" => ("RenderTargets", "int x;"),
+            access
+                if access.starts_with("RDG_") || access == "SHADER_PARAMETER_RDG_BUFFER_UPLOAD" =>
+            {
+                (first, "int x;")
+            }
             _ => (parts.next().unwrap_or_default(), "int x;"),
         };
         if end.starts_with("SLATE_") != is_slate {
@@ -259,7 +280,7 @@ impl Extractor<'_> {
             && !spelling.starts_with("SLATE_BEGIN_ARGS")
             && !spelling.starts_with("SLATE_USER_ARGS")
             && !spelling.starts_with("SLATE_SLOT_BEGIN_ARGS")
-            && !spelling.starts_with("BEGIN_SHADER_PARAMETER_STRUCT")
+            && !spelling.starts_with("BEGIN_")
         {
             evidence["name"] = json!(qualified(name));
             evidence["kind"] = json!("macro_member");
@@ -605,6 +626,37 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Array bounds and access modes are not member names.
+    #[test]
+    fn pairs_shader_scopes_and_preserves_argument_positions() -> Result<()> {
+        let source = concat!(
+            "BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(ViewData, )\n",
+            "SHADER_PARAMETER_STRUCT_INCLUDE(Other, Colour)\n",
+            "SHADER_PARAMETER_RDG_TEXTURE_UAV_ARRAY(Texture, Output, [Limits::Count])\n",
+            "RDG_BUFFER_ACCESS(Indirect, Mode)\nEND_GLOBAL_SHADER_PARAMETER_STRUCT()\n",
+            "BEGIN_UNIFORM_BUFFER_STRUCT(Uniform, )\n",
+            "SHADER_PARAMETER_RDG_UNIFORM_BUFFER(ViewData, View)\nEND_UNIFORM_BUFFER_STRUCT()\n",
+            "BEGIN_SHADER_PARAMETER_STRUCT(Broken, )\nSHADER_PARAMETER(float, Lost)\n",
+            "END_UNIFORM_BUFFER_STRUCT()"
+        );
+        let (facts, _) = extract(&mut parser()?, source)?;
+        let members: Vec<_> = facts
+            .iter()
+            .filter(|fact| fact["kind"] == "macro_member")
+            .map(|fact| fact["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "ViewData::Colour",
+                "ViewData::Output",
+                "ViewData::Indirect",
+                "Uniform::View"
+            ]
+        );
+        Ok(())
+    }
 
     /// Literal and computed module additions have different evidentiary weight.
     #[test]
