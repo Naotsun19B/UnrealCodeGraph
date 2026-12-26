@@ -49,6 +49,7 @@ pub fn list(database: &Path) -> Result<Value> {
 /// Remove exactly one label without touching any source files or orphaning projects.
 pub fn remove(database: &Path, label: &str) -> Result<Value> {
     let mut connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::check_storage(&connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let dependent: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM roots WHERE engine=?)",

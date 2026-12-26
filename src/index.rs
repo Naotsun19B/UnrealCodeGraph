@@ -141,12 +141,43 @@ fn collect(root: &Path) -> Result<BTreeSet<String>> {
     Ok(paths)
 }
 
+/// SQLite application marker for UnrealCodeGraph caches.
+const APPLICATION_ID: i64 = 0x55434731;
+
+/// Storage contract, separate from the syntax extraction revision.
+const STORAGE_VERSION: i64 = 1;
+
+/// Reject foreign files before creating tables or changing journal mode.
+pub(crate) fn check_storage(connection: &Connection) -> Result<()> {
+    let marker: i64 = connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if marker == APPLICATION_ID && version == STORAGE_VERSION {
+        return Ok(());
+    }
+
+    ensure!(
+        marker == 0 && version == 0,
+        "unsupported database identity or version"
+    );
+    let is_compatible: bool = connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')
+         OR ((SELECT count(*) FROM pragma_table_info('files')
+              WHERE name IN ('label','path','hash','module','recovered'))=5
+         AND (SELECT count(*) FROM pragma_table_info('facts')
+              WHERE name IN ('label','name','kind','data'))=4
+         AND EXISTS(SELECT 1 FROM pragma_table_info('facts') WHERE name IN ('file_id','path')))",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(is_compatible, "unrecognized legacy database");
+    Ok(())
+}
+
 /// Open only existing snapshots when servicing queries.
 pub fn reader(database: &Path) -> Result<Connection> {
-    Ok(Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?)
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check_storage(&connection)?;
+    Ok(connection)
 }
 
 /// Atomically replace changed files. Labels cannot be rebound to unrelated source trees.
@@ -171,8 +202,11 @@ pub fn refresh_with(
     let root = root_path(input)?;
     let root_name = root.to_str().context("invalid root")?;
     let mut connection = Connection::open(database)?;
+    check_storage(&connection)?;
     connection.execute_batch(SCHEMA)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    transaction.pragma_update(None, "user_version", STORAGE_VERSION)?;
     let compact = is_compact(&transaction)?;
     let delete = if compact {
         transaction.execute_batch("CREATE INDEX IF NOT EXISTS sources ON facts(label,file_id)")?;
@@ -550,6 +584,28 @@ pub fn compare_evidence(before: Value, after: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Never upgrade a future or unrelated SQLite database in place.
+    #[test]
+    fn rejects_foreign_tables_and_newer_storage() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("foreign.db");
+        let source = directory.path().join("demo.cpp");
+        fs::write(&source, "void test();")?;
+        let connection = Connection::open(&database)?;
+        connection.execute_batch("CREATE TABLE unrelated(id INTEGER)")?;
+        assert!(refresh(&database, "demo", &source, None).is_err());
+        assert_eq!(
+            connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| row
+                .get::<_, i64>(0))?,
+            1
+        );
+        connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+        connection.pragma_update(None, "user_version", STORAGE_VERSION + 1)?;
+        assert!(reader(&database).is_err());
+        assert!(refresh(&database, "demo", &source, None).is_err());
+        Ok(())
+    }
 
     /// Cancellation after insertion must not leak new facts on either schema.
     #[test]

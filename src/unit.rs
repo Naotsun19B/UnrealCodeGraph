@@ -261,7 +261,9 @@ pub fn run_member(
     wrapper: Option<&Path>,
     can_reuse: bool,
 ) -> Result<Value> {
-    let mut connection = Connection::open(database)?;
+    let mut connection =
+        Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    crate::index::check_storage(&connection)?;
     let wrapper = wrapper.map(canonical).transpose()?;
     let request = Request::begin(&mut connection, label, path, options, wrapper.as_deref())?;
     if can_reuse {
