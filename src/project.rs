@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::{graph, unit};
+use crate::{graph, index, unit};
 
 /// Translate a local declaration index without trusting the database.
 fn remap(ids: &[usize], value: &Value) -> Result<usize> {
@@ -103,8 +103,88 @@ pub fn trace(connection: &Connection, label: &str, from: &str, to: &str) -> Resu
     Ok(result)
 }
 
+/// Compare adjacent labels only. An unavailable version breaks continuity.
+fn history(connection: &Connection, labels: &str, name: &str) -> Result<Value> {
+    let mut versions = Vec::<Value>::new();
+    let mut changes = Vec::new();
+    let mut first_seen = None;
+    for label in labels.split(',').map(str::trim) {
+        ensure!(
+            !label.is_empty() && versions.len() < 32,
+            "provide 2 to 32 ordered labels"
+        );
+        let mut current = index::lookup_scope(connection, label, name, index::Scope::Declarations)?;
+        if matches!(current["status"].as_str(), Some("candidate" | "multiple")) {
+            first_seen.get_or_insert(label);
+            current["deprecated"] =
+                json!(
+                    current["matches"]
+                        .as_array()
+                        .is_some_and(|facts| facts.iter().any(|fact| fact["attributes"]
+                            .as_array()
+                            .is_some_and(|list| list.iter().any(|item| item
+                                .as_str()
+                                .is_some_and(|text| text.starts_with("UE_DEPRECATED"))))))
+                );
+        }
+        if let Some(previous) = versions.last() {
+            let comparison = index::compare_evidence(previous.clone(), current.clone());
+            changes.push(json!({"from":previous["label"],"to":label,
+                "changes":comparison["changes"],"pairs":comparison["pairs"]}));
+        }
+        versions.push(current);
+    }
+    ensure!(
+        versions.len() > 1,
+        "history needs ordered comma-separated labels"
+    );
+    Ok(
+        json!({"versions":versions,"adjacent":changes,"first_observed":first_seen,
+        "absence":"unverified","fallback":true}),
+    )
+}
+
+/// Return module rules with their source hashes and unresolved expressions.
+fn dependencies(connection: &Connection, label: &str, name: &str) -> Result<Value> {
+    let mut statement = connection.prepare(
+        "SELECT path,hash FROM files WHERE
+        (label=?1 OR label=(SELECT engine FROM roots WHERE label=?1))
+        AND path LIKE '%.Build.cs' ORDER BY path",
+    )?;
+    let mut rows = statement.query([label])?;
+    let mut modules = Vec::new();
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if !path.ends_with(&format!("/{name}.Build.cs")) {
+            continue;
+        }
+        let hash: String = row.get(1)?;
+        let source = std::fs::read_to_string(&path);
+        if let Ok(text) = source
+            && blake3::hash(text.as_bytes()).to_hex().as_str() == hash
+        {
+            modules
+                .push(json!({"path":path,"hash":hash,"rules":crate::syntax::dependencies(&text)}));
+        } else {
+            modules.push(json!({"path":path,"status":"stale"}));
+        }
+    }
+    Ok(json!({"modules":modules,"evaluation":"syntax only","fallback":true}))
+}
+
 /// Inspect direct argument dependencies or walk callers transitively, stopping at cycles.
 pub fn explore(connection: &Connection, label: &str, mode: &str, name: &str) -> Result<Value> {
+    if mode == "related" {
+        let mut candidates = index::lookup_scope(connection, label, name, index::Scope::Related)?;
+        candidates["fallback"] = json!(true);
+        return Ok(candidates);
+    }
+    if mode == "history" {
+        return history(connection, label, name);
+    }
+    if mode == "dependencies" {
+        return dependencies(connection, label, name);
+    }
     ensure!(
         matches!(mode, "impact" | "flow" | "symbol" | "overrides"),
         "unknown mode"
@@ -189,6 +269,39 @@ mod tests {
     use super::*;
     use crate::index;
     use std::fs;
+
+    /// Do not extrapolate across a missing engine installation.
+    #[test]
+    fn retains_history_gaps_and_build_rules() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let root = folder.path();
+        let database = root.join("index.db");
+        std::fs::write(
+            root.join("Sample.Build.cs"),
+            r#"PublicDependencyModuleNames.Add("Core");"#,
+        )?;
+        std::fs::write(
+            root.join("Sample.h"),
+            "struct Child : Base {}; UE_DEPRECATED(5, \"old\") void Run();",
+        )?;
+        for label in ["early", "late"] {
+            index::refresh(&database, label, root, None)?;
+        }
+        let reader = index::reader(&database)?;
+        let report = explore(&reader, "early,gap,late", "history", "Run")?;
+        assert_eq!(report["versions"][1]["status"], "unverified");
+        assert_eq!(report["versions"][2]["deprecated"], true);
+        assert_eq!(report["adjacent"][1]["changes"], Value::Null);
+        assert_eq!(
+            explore(&reader, "late", "dependencies", "Sample")?["modules"][0]["rules"][0]["name"],
+            "Core"
+        );
+        assert_eq!(
+            explore(&reader, "late", "related", "Base")?["matches"][0]["derived"],
+            "Child"
+        );
+        Ok(())
+    }
 
     /// Cross-file paths must disappear when an input changes.
     #[test]

@@ -286,6 +286,20 @@ impl Extractor<'_> {
                             .find(|child| child.kind() == "base_class_clause")
                         {
                             evidence["bases"] = json!(text(bases));
+                            let mut children = bases.walk();
+                            for base in bases.named_children(&mut children) {
+                                if matches!(
+                                    base.kind(),
+                                    "type_identifier" | "qualified_identifier" | "template_type"
+                                ) {
+                                    let mut relation = evidence.clone();
+                                    relation["kind"] = json!("derived");
+                                    relation["derived"] = json!(scope);
+                                    relation["name"] =
+                                        json!(text(base).split('<').next().unwrap_or_default());
+                                    self.facts.push(relation);
+                                }
+                            }
                         }
                         self.facts.push(evidence);
                         visibility = if node.kind() == "class_specifier" {
@@ -374,6 +388,15 @@ impl Extractor<'_> {
                     evidence["kind"] = json!("call");
                     evidence["caller"] = json!(owner);
                     evidence["name"] = json!(text(function));
+                    if let Some(arguments) = node.child_by_field_name("arguments")
+                        && let Some(target) = binding(text(function), text(arguments))
+                    {
+                        let mut relation = evidence.clone();
+                        relation["kind"] = json!("registration");
+                        relation["binding"] = json!(text(function));
+                        relation["name"] = json!(target);
+                        self.facts.push(relation);
+                    }
                     self.facts.push(evidence);
                 }
             }
@@ -429,6 +452,23 @@ impl Extractor<'_> {
     }
 }
 
+/// Only accept explicitly named module classes or delegate targets.
+fn binding<'a>(function: &str, arguments: &'a str) -> Option<&'a str> {
+    static METHOD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&\s*([\w:]+)\s*[,)]").expect("delegate method"));
+    let method = function.rsplit(['.', '>', ':']).next()?;
+    match method {
+        "AddDynamic" | "AddUniqueDynamic" | "AddUObject" | "AddRaw" | "BindUObject" | "BindRaw"
+        | "BindDynamic" | "CreateUObject" | "CreateRaw" | "BindSP" | "AddSP" | "AddStatic" => {
+            METHOD.captures(arguments)?.get(1).map(|part| part.as_str())
+        }
+        "IMPLEMENT_MODULE" | "IMPLEMENT_GAME_MODULE" | "IMPLEMENT_PRIMARY_GAME_MODULE" => {
+            Some(arguments.strip_prefix('(')?.split_once(',')?.0.trim())
+        }
+        _ => None,
+    }
+}
+
 /// Cache the grammar but do not reuse trees across unrelated files.
 pub(crate) fn parser() -> Result<Parser> {
     let mut parser = Parser::new();
@@ -477,6 +517,23 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
 
 /// Literal module rules are candidates. No C# or target code is executed.
 pub(crate) fn dependencies(source: &str) -> Vec<Value> {
+    static BRANCH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#""(?:\\.|[^"\\])*"|\b(?:else\s+)?if\s*\((?:[^()]|\([^()]*\))*\)|\belse\b|[{};]"#,
+        )
+        .expect("branch tokens")
+    });
+    let mut clean = source.as_bytes().to_vec();
+    for part in PROTECTED.find_iter(source) {
+        if part.as_str().starts_with('/') {
+            for byte in &mut clean[part.range()] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+        }
+    }
+    let source = std::str::from_utf8(&clean).expect("only whole comments replaced");
     static MODULE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?s)(Public|Private)DependencyModuleNames\s*\.\s*Add(?:Range)?\s*\(([^;]*)\)"#,
@@ -486,14 +543,51 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
     static NAME: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#""(\w+)""#).expect("static name pattern"));
     let mut facts = Vec::new();
+    let mut tokens = BRANCH.find_iter(source).peekable();
+    let mut scopes = Vec::new();
+    let mut pending = None;
     for captures in MODULE.captures_iter(source) {
+        let position = captures.get(0).expect("module").start();
+        let mut is_literal = false;
+        while let Some(token) = tokens.next_if(|token| token.start() < position) {
+            match token.as_str() {
+                "{" => scopes.push(pending.take()),
+                "}" => {
+                    scopes.pop();
+                    pending = None;
+                }
+                ";" => pending = None,
+                quoted if quoted.starts_with('"') => is_literal = token.end() > position,
+                branch => pending = Some(branch),
+            }
+        }
+        if is_literal {
+            continue;
+        }
+        let conditions: Vec<_> = scopes.iter().flatten().chain(pending.iter()).collect();
         let Some(list) = captures.get(2) else {
             continue;
         };
+        let remainder = NAME.replace_all(list.as_str(), "");
+        let dynamic = remainder.replace("new", "").replace("string", "");
+        if dynamic
+            .chars()
+            .any(|character| !character.is_whitespace() && !"[]{}, ".contains(character))
+        {
+            facts.push(
+                json!({"kind":"dependency","name":"<dynamic>","access":captures[1],
+                "conditions":conditions,"expression":list.as_str(),"resolution":"unresolved",
+                "line":source[..position].bytes().filter(|byte|*byte==b'\n').count()+1}),
+            );
+            continue;
+        }
         for name in NAME.captures_iter(list.as_str()) {
             let start = list.start() + name.get(0).expect("full match").start();
-            facts.push(json!({"kind":"dependency","name":name[1],"access":captures[1],
-                "resolution":"candidate","line":source[..start].bytes().filter(|byte|*byte==b'\n').count()+1}));
+            facts.push(
+                json!({"kind":"dependency","name":name[1],"access":captures[1],
+                "conditions":conditions,"resolution":"candidate",
+                "line":source[..start].bytes().filter(|byte|*byte==b'\n').count()+1}),
+            );
         }
     }
     facts
@@ -502,6 +596,34 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Literal and computed module additions have different evidentiary weight.
+    #[test]
+    fn tracks_guarded_dependencies_and_indirect_bindings() -> Result<()> {
+        let rules = dependencies(
+            r#"// PublicDependencyModuleNames.Add("Ignored");
+            if (Target.bBuildEditor) { PrivateDependencyModuleNames.Add("Tools"); }
+            else PublicDependencyModuleNames.Add(Name + "Suffix");"#,
+        );
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["conditions"][0], "if (Target.bBuildEditor)");
+        assert_eq!(rules[1]["resolution"], "unresolved");
+        let (facts, _) = extract(
+            &mut parser()?,
+            "struct Derived:public Base{void Run(){Signal.AddDynamic(this,&Derived::Run);}};",
+        )?;
+        assert!(
+            facts
+                .iter()
+                .any(|fact| fact["derived"] == "Derived" && fact["name"] == "Base")
+        );
+        assert!(
+            facts.iter().any(
+                |fact| fact["binding"] == "Signal.AddDynamic" && fact["name"] == "Derived::Run"
+            )
+        );
+        Ok(())
+    }
 
     /// Slate slots can contain handwritten methods alongside generated fields.
     #[test]

@@ -121,7 +121,8 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
             })];
             if !inspect_only {
                 tools.extend([
-            tool("explore","Analyzed project: symbol, impact, flow or overrides",&["label","mode","name"]),
+            tool("explore",concat!("Modes: symbol, impact, flow, overrides, related, dependencies (module), ",
+                "history (ordered comma-separated labels)"),&["label","mode","name"]),
             tool("trace","Trace across analyzed sources",&["label","from","to"]),
             tool("query","Find indexed C++ evidence by label and qualified name",&["label","name"]),
             tool("compare","Compare two labels for one qualified method",&["left","right","name"]),

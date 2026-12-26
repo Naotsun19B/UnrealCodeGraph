@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 5;
+const SYNTAX_REVISION: i64 = 6;
 
 /// SQLite matches expression indexes by spelling. Keep both expressions in sync.
 fn suffix_component(position: usize) -> String {
@@ -293,6 +293,9 @@ const MATCH_LIMIT: usize = 8;
 /// Only the detailed query returns unrestricted mixed evidence.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Scope {
+    /// Reverse relationships and reflected declarations.
+    Related,
+
     /// Complete legacy query.
     All,
 
@@ -381,7 +384,14 @@ fn lookup_sql(name: &str, scope: Scope) -> String {
         filters.push_str(&format!(" AND {component}=substr(?3,-{position},1)"));
     }
     let limit = match scope {
-        Scope::All => String::new(),
+        Scope::All => {
+            filters.push_str(" AND facts.kind NOT IN ('derived','registration')");
+            String::new()
+        }
+        Scope::Related => {
+            filters.push_str(" AND facts.kind IN ('derived','registration','type','field','function','dependency')");
+            format!(" LIMIT {}", MATCH_LIMIT + 1)
+        }
         Scope::Declarations | Scope::Calls => {
             filters.push_str(if scope == Scope::Calls {
                 " AND facts.kind='call'"
