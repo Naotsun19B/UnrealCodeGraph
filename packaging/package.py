@@ -54,7 +54,7 @@ def add_licenses(archive: zipfile.ZipFile, packages: list[dict]) -> None:
             archive.write(path, "licenses/" + name)
             entry["notices"].append(name)
         inventory.append(entry)
-    for component in ("llvm", "clang"):
+    for component in ("llvm", "clang", "llvm-components"):
         archive.write(NOTICES / f"{component}.txt", f"licenses/{component}.txt")
     archive.writestr("licenses/dependencies.json", json.dumps(inventory, indent=2) + "\n")
 
