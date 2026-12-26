@@ -93,19 +93,18 @@ fn unity_keeps_sibling_context_without_importing_sibling_calls() -> Result<()> {
             .unwrap()
             .ends_with("Selected.cpp")
     );
+    // The runner's temporary path can differ in case from the stored Windows path.
+    let unit = [
+        "unit",
+        "sample",
+        result["source"].as_str().expect("analysis source key"),
+        result["configuration"]
+            .as_str()
+            .expect("analysis fingerprint"),
+    ];
+    assert_eq!(run(&database, &unit)?["status"], "complete");
     fs::write(&other, "int Helper(){return 1;}")?;
-    assert_eq!(
-        run(
-            &database,
-            &[
-                "unit",
-                "sample",
-                path,
-                result["configuration"].as_str().unwrap()
-            ]
-        )?["status"],
-        "stale"
-    );
+    assert_eq!(run(&database, &unit)?["status"], "stale");
     fs::write(
         result["unity"].as_str().unwrap(),
         format!("#if 0\n#include \"{}\"\n#endif\n", path.replace('\\', "/")),
