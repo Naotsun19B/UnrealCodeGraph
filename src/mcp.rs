@@ -106,7 +106,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool) -> Option<Valu
             let mut tools = vec![json!({
                 "name":"inspect",
                 "description":concat!("Batch declarations by label and name. Set against to a ",
-                    "second label or calls=true for call sites. Results in order, file indexes ",
+                    "second label or calls=true for untyped call candidates. File indexes ",
                     "start at zero. Check source on fallback."),
                 "annotations":{"readOnlyHint":true},
                 "inputSchema":{"type":"object","required":["items"],"additionalProperties":false,

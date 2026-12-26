@@ -126,6 +126,33 @@ fn inspect_batches_declarations_versions_and_call_sites() -> Result<()> {
     Ok(())
 }
 
+/// Type-qualified investigations include all possible receivers without claiming a type match.
+#[test]
+fn qualified_call_search_retains_untyped_member_candidates() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("calls.db");
+    let path = directory.path().join("client.cpp");
+    fs::write(
+        &path,
+        concat!(
+            "void book(Store& store){store.Reserve(1);}\n",
+            "void preview(Preview& other){other.Reserve(2);}\n",
+            "void retry(Store* target){target->Reserve(3);}\n",
+        ),
+    )?;
+    run(&database, &["index", "client", path.to_str().unwrap()])?;
+    let item = json!({"label":"client","name":"Ledger::Store::Reserve","calls":true});
+    let output = run(&database, &["inspect", &item.to_string()])?;
+    let result = &output["results"][0];
+    assert_eq!(result["matching"], "spelling_only");
+    assert_eq!(result["fallback"], true);
+    let matches = result["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 3);
+    assert_eq!(matches[1]["caller"], "preview");
+    assert_eq!(matches[2]["name"], "target->Reserve");
+    Ok(())
+}
+
 /// A malformed body must not discredit an independent sibling in the same file.
 #[test]
 fn isolates_local_recovery_without_suppressing_staleness_or_guards() -> Result<()> {

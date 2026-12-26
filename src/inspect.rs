@@ -120,9 +120,24 @@ pub(super) fn batch(connection: &Connection, items: &[Item]) -> Result<Value> {
         } else {
             Scope::Declarations
         };
-        let before = index::lookup_scope(connection, &item.label, &item.name, scope)?;
+        // Member calls are stored as written, often without a type qualifier.
+        let name = if item.is_call_search {
+            item.name
+                .rsplit("::")
+                .next()
+                .filter(|part| !part.is_empty())
+                .unwrap_or(&item.name)
+        } else {
+            &item.name
+        };
+        let before = index::lookup_scope(connection, &item.label, name, scope)?;
         let Some(label) = &item.against else {
-            results.push(summarize(&before, &mut files));
+            let mut summary = summarize(&before, &mut files);
+            if item.is_call_search {
+                summary["matching"] = json!("spelling_only");
+                summary["fallback"] = json!(true);
+            }
+            results.push(summary);
             continue;
         };
         let after = index::lookup_scope(connection, label, &item.name, scope)?;
