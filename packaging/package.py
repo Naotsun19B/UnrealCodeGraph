@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,8 @@ import zipfile
 TARGET = "x86_64-pc-windows-msvc"
 ROOT = Path(__file__).resolve().parents[1]
 NOTICES = ROOT / "packaging/notices"
+GUIDES = ("README.md", "README_JP.md", "REFERENCE.md", "REFERENCE_JP.md")
+EXAMPLES = ("examples/Movement.cpp", "examples/explorer-en.png", "examples/explorer-ja.png")
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT")
 
 
@@ -64,6 +67,20 @@ def verify(path: Path, version: str) -> None:
     with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory(dir=path.parent) as temp:
         if archive.testzip() or len(set(archive.namelist())) != len(archive.namelist()):
             raise ValueError("Corrupt or duplicate ZIP entry")
+        # Validate references against the archive itself, including case on other platforms.
+        for guide in GUIDES:
+            content = archive.read(guide).decode("utf-8")
+            for link in re.findall(r"\]\(([^)]+)\)", content):
+                target = link.partition("#")[0]
+                if target and not target.startswith("https://") and target not in archive.namelist():
+                    raise ValueError(f"Missing link in {guide}: {target}")
+        for guide in ("README", "REFERENCE"):
+            english, japanese = (
+                re.findall(rb"```.*?```", archive.read(guide + suffix), re.S)
+                for suffix in (".md", "_JP.md")
+            )
+            if english != japanese:
+                raise ValueError(f"Examples differ between translations of {guide}")
         root = Path(temp)
         archive.extractall(root)
         binary = root / "bin/ucg.exe"
@@ -83,6 +100,10 @@ def verify(path: Path, version: str) -> None:
 
         if run("--version").decode().strip() != f"ucg {version}":
             raise ValueError("Version mismatch")
+        run("index", "GameEditor", str(root / "examples/Movement.cpp"))
+        matches = json.loads(run("query", "GameEditor", "SimulateMovement"))["matches"]
+        if not any(item["kind"] == "function" and item["line"] == 10 for item in matches):
+            raise ValueError("Getting started example does not match the guides")
         source = root / "sample.cpp"
         source.write_text("#include <stddef.h>\nsize_t Answer(){return 42;}\n", encoding="utf8")
         run("index", "demo", str(source))
@@ -110,7 +131,7 @@ def main(destination: Path) -> None:
         path = Path(work) / output.name
         # Cargo normalizes timestamps. Some archives predate the ZIP epoch.
         with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
-            for name in ("LICENSE", "README.md", "REFERENCE.md", "THIRD_PARTY_NOTICES.txt"):
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.txt", *GUIDES, *EXAMPLES):
                 archive.write(ROOT / name, name)
             archive.write(binary, "bin/ucg.exe")
             archive.write(binary.with_name("ucg-desktop.exe"), "bin/ucg-desktop.exe")

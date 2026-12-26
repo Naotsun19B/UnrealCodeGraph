@@ -1,6 +1,18 @@
 # CLI and MCP reference
 
-Use `ucg --db PATH COMMAND`. The default database is `ucg.db` in the working
+[Getting started](README.md) · **English** · [日本語](REFERENCE_JP.md)
+
+The tables use `ucg` as shorthand for `.\bin\ucg.exe`. Run PowerShell in the
+extracted folder. The examples below use a single database for both interfaces.
+First index the [sample](README.md) or set `$db` to an existing database.
+
+```powershell
+$ucg = (Resolve-Path .\bin\ucg.exe).Path
+$db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
+& $ucg --db $db list
+```
+
+Use `ucg --db PATH COMMAND`. The CLI default database is `ucg.db` in the working
 directory. Use absolute paths for long-running processes. Commands emit JSON on
 stdout, with optional `--progress` events on stderr. Run `ucg COMMAND --help` for
 the complete options. Replace uppercase arguments below with your own values.
@@ -18,7 +30,7 @@ the complete options. Replace uppercase arguments below with your own values.
 | `rebuild LABEL` | Force a fresh pass with stored ownership |
 | `remove LABEL --confirm` | Remove the local snapshot |
 
-`--cancel-file PATH` stops indexing at a checkpoint. A cancelled syntax transaction
+Pass `--cancel-file PATH` and create that file to stop at the next checkpoint. A cancelled syntax transaction
 rolls back. Batch analysis commits each successful unit separately. Cancellation
 between units preserves completed results. Close other writers before maintenance.
 
@@ -43,6 +55,8 @@ Other C# expressions can remain unknown. `symbol`, `impact`, `flow` and
 runtime receiver. Flow tracks supported static transfers and can miss aliases.
 Use `--configuration` with semantic explore or trace to select a fingerprint.
 A `#ID` is local to the corresponding report.
+For `unit` and `path`, use the exact `source` and `configuration` returned by
+`analyze`. Keep the original path spelling even on Windows.
 
 ## Inspect a Blueprint
 
@@ -65,12 +79,12 @@ can reach a reference parameter. Mutable pointers stop that traversal.
 Reanalyze existing units to populate the new fields.
 
 ```powershell
-ucg discover C:\Work\Game\Source\Game\Example.cpp --target UnrealEditor
-ucg analyze game C:\Work\Game\Source\Game\Example.cpp --auto --engine-root C:\UE_5.9
-ucg analyze-project game --target UnrealEditor --build-config Development --plan
-ucg analyze-project game --target UnrealEditor --build-config Development --limit 2
-ucg analyze-project game --target UnrealEditor --build-config Development --share-pch
-ucg watch game --analyze --target UnrealEditor --build-config Development --once
+& $ucg --db $db discover C:\Work\Game\Source\Game\Example.cpp --target UnrealEditor
+& $ucg --db $db analyze game C:\Work\Game\Source\Game\Example.cpp --auto --engine-root C:\UE_5.9
+& $ucg --db $db analyze-project game --target UnrealEditor --build-config Development --plan
+& $ucg --db $db analyze-project game --target UnrealEditor --build-config Development --limit 2
+& $ucg --db $db analyze-project game --target UnrealEditor --build-config Development --share-pch
+& $ucg --db $db watch game --analyze --target UnrealEditor --build-config Development --once
 ```
 
 `--share-pch` on project analysis or watch opts into sharing the first UBT
@@ -106,7 +120,7 @@ with your normal build if artifacts may be stale.
 Optional `--blueprint-text PATH` checks UTF-8 exported node text for explicit
 FunctionReference lines naming the same script module, class and member. Binary
 assets, self references, dynamic bindings and runtime targets remain unverified.
-The command reads existing files and does not invoke the editor or UHT.
+Use `blueprint` for supported binary assets. Neither command runs the editor or UHT.
 
 ## Check Windows DLL imports
 
@@ -123,6 +137,19 @@ unverified. Matching names cannot establish ABI, runtime loading or link success
 (protocol 2025-06-18). Use `mcp --inspect-only --brief` for investigations or
 `mcp-config --brief` to generate that configuration. No MCP tool launches Clang.
 
+For the example below, index `game` first. For comparisons, register both
+`old` and `new` in the same database. Use the property that matches the client.
+The Codex entry is a TOML string. The other entries are JSON objects.
+Run only the line that prints your client's settings after the assignment.
+
+```powershell
+$config = & $ucg --db $db mcp-config --brief | ConvertFrom-Json
+$config.codex
+$config.claude | ConvertTo-Json -Depth 8
+$config.antigravity | ConvertTo-Json -Depth 8
+```
+
+Omit `--brief` from `mcp-config` to expose the full read-only tool set.
 The tools `query`, `compare`, `explore`, `trace`, `unit` and `path` use the lowercase
 argument names in the table. For `inspect`, pass a single arguments object.
 
@@ -135,6 +162,16 @@ File indexes start at zero. Prepend `file_root` when present to each path in
 `files`. Brief results can include a compact signature or hash-checked source.
 Keep the fallback, staleness, recovery and ambiguity indicators when summarizing.
 If the included source is insufficient, read the relevant file locally.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| The browser and CLI disagree | Compare the browser's DB path and label with `ucg --db PATH list`. |
+| Results are stale | Refresh the label, run `doctor` and repeat the relevant Clang analysis. |
+| Inputs are missing or ambiguous | Run `discover` and `analyze-project --plan` with the intended engine, target and build configuration. Use your normal UE build to regenerate missing files. |
+| An editor does not open | Check its installation or URL handler. Use **Copy path** to open the file manually. |
+| The language resets | Check write access to `%USERPROFILE%\.unrealcodegraph`. The GUI stores `en` or `ja` in `ui-language`. |
 
 ## Version and database policy
 
