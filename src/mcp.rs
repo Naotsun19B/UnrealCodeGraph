@@ -1,5 +1,6 @@
 //! Read-only MCP over stdio. No tool can select a database or supply compiler switches.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
@@ -10,6 +11,67 @@ use super::{Request, execute};
 
 /// Supported initialization protocol.
 const PROTOCOL: &str = "2025-06-18";
+
+/// Syntax responses with separate source evidence.
+const SIDES: [&str; 2] = ["before", "after"];
+
+/// Source paths may repeat across overloads and calls.
+const PATH: &str = "path";
+
+/// Keep the full CLI contract in structuredContent. The text view is for model input.
+fn compact_lookup(output: &mut Value) {
+    let Some(matches) = output["matches"].as_array_mut() else {
+        return;
+    };
+
+    let mut paths = Vec::new();
+    let mut indexes = HashMap::new();
+    let has_multiple = matches.len() > 1;
+    for evidence in matches {
+        let Some(fields) = evidence.as_object_mut() else {
+            continue;
+        };
+        fields.retain(|key, value| {
+            !matches!(key.as_str(), "hash" | "start" | "end" | "resolution")
+                && value != ""
+                && value.as_array().is_none_or(|items| !items.is_empty())
+        });
+
+        if has_multiple && let Some(path) = fields.remove(PATH) {
+            let index = indexes.entry(path.clone()).or_insert_with(|| {
+                paths.push(path);
+                paths.len() - 1
+            });
+            fields.insert("path_index".into(), json!(index));
+        }
+    }
+
+    if let Some(fields) = output.as_object_mut() {
+        for key in ["build", "generation", "engine", "compiler", "link"] {
+            fields.remove(key);
+        }
+        if has_multiple {
+            fields.insert("paths".into(), json!(paths));
+        }
+    }
+}
+
+/// Preserve warnings and ordering, including references from overload pairs into matches.
+fn model_text(query: &Request, output: &Value) -> String {
+    if !matches!(query, Request::Query { .. } | Request::Compare { .. }) {
+        return output.to_string();
+    }
+
+    let mut summary = output.clone();
+    summary["basis"] = json!("syntax");
+    compact_lookup(&mut summary);
+    for side in SIDES {
+        if let Some(lookup) = summary.get_mut(side) {
+            compact_lookup(lookup);
+        }
+    }
+    summary.to_string()
+}
 
 /// Build a strict object schema for a string-only query.
 fn tool(name: &str, description: &str, keys: &[&str]) -> Value {
@@ -65,7 +127,8 @@ fn dispatch(database: &Path, request: &Value) -> Option<Value> {
             };
             match execute(database, &query) {
                 Ok(output) => {
-                    json!({"content":[{"type":"text","text":output.to_string()}],"structuredContent":output})
+                    let text = model_text(&query, &output);
+                    json!({"content":[{"type":"text","text":text}],"structuredContent":output})
                 }
                 Err(reason) => {
                     json!({"isError":true,"content":[{"type":"text","text":reason.to_string()}]})
@@ -91,4 +154,30 @@ pub(super) fn serve(database: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Preserve distinct overloads, guards and warnings when paths are shared.
+    #[test]
+    fn compact_evidence_keeps_each_candidate_and_its_path() {
+        let mut result = json!({"status":"multiple","fallback":true,"matches":[
+            {"path":"one.h","line":3,"conditions":["#if FEATURE"],"stale":true},
+            {"path":"one.h","line":6,"attributes":["UFUNCTION()"],"recovered":true},
+            {"path":"two.h","line":3,"origin":"engine"}
+        ]});
+        compact_lookup(&mut result);
+        assert_eq!(result["paths"], json!(["one.h", "two.h"]));
+        assert_eq!(result["matches"][0]["path_index"], 0);
+        assert_eq!(result["matches"][1]["path_index"], 0);
+        assert_eq!(result["matches"][2]["path_index"], 1);
+        assert_eq!(result["matches"][0]["conditions"][0], "#if FEATURE");
+        assert_eq!(result["matches"][0]["stale"], true);
+        assert_eq!(result["matches"][1]["attributes"][0], "UFUNCTION()");
+        assert_eq!(result["matches"][1]["recovered"], true);
+        assert_eq!(result["matches"][2]["origin"], "engine");
+        assert_eq!(result["fallback"], true);
+    }
 }

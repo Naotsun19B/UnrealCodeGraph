@@ -129,6 +129,19 @@ fn cli_and_mcp_agree_on_evidence_and_fallback() -> Result<()> {
     assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 4);
     for (response, expected) in responses[2..5].iter().zip([query, comparison, missing]) {
         assert_eq!(response["result"]["structuredContent"], expected);
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        let summary: Value = serde_json::from_str(text)?;
+        assert!(text.len() < expected.to_string().len());
+        assert_eq!(summary["fallback"], expected["fallback"]);
+        assert_eq!(summary["basis"], "syntax");
+        assert_eq!(summary["changes"], expected["changes"]);
+        let lookup = summary.get("before").unwrap_or(&summary);
+        let evidence = &lookup["matches"][0];
+        assert_eq!(evidence["name"], "Entry::get");
+        assert_eq!(evidence["line"], 1);
+        assert_eq!(evidence["stale"], false);
+        assert_eq!(evidence["recovered"], false);
+        assert!(evidence.get("hash").is_none());
     }
     assert_eq!(responses[5]["error"]["code"], -32602);
     fs::write(&header, "struct Entry { int get(int); int get(double); };")?;
