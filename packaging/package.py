@@ -13,7 +13,7 @@ import zipfile
 TARGET = "x86_64-pc-windows-msvc"
 ROOT = Path(__file__).resolve().parents[1]
 NOTICES = ROOT / "packaging/notices"
-GUIDES = ("README.md", "README_JP.md", "REFERENCE.md", "REFERENCE_JP.md")
+GUIDES = ("README.md", "README_JP.md", "REFERENCE.md", "REFERENCE_JP.md", "BENCHMARK.md", "BENCHMARK_JP.md")
 EXAMPLES = (
     "examples/Movement.cpp",
     "examples/startup-en.png",
@@ -90,7 +90,7 @@ def verify(path: Path, version: str) -> None:
                 target = link.partition("#")[0]
                 if target and not target.startswith("https://") and target not in archive.namelist():
                     raise ValueError(f"Missing link in {guide}: {target}")
-        for guide in ("README", "REFERENCE"):
+        for guide in ("README", "REFERENCE", "BENCHMARK"):
             english, japanese = (
                 re.findall(rb"```.*?```", archive.read(guide + suffix), re.S)
                 for suffix in (".md", "_JP.md")

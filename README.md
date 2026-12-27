@@ -94,6 +94,22 @@ the results. A missing match cannot prove that an API was removed.
 - Manage labels in the sidebar to check freshness, rename an index or remove it.
   Removing an index leaves the source files intact.
 
+## AI benchmark
+
+In a six-question C++ lookup task, all three clients scored **18/18** with compact
+batched evidence. The table compares medians over three runs against MCP text
+search and file reads. Elapsed time covers the agent session after indexing.
+
+| Client | Fewer calls | Less elapsed time | Fewer processed tokens |
+|---|---:|---:|---:|
+| Codex | 92.9% | 15.7% | 40.4% |
+| Claude Code | 95.0% | 59.5% | 55.5% |
+| Antigravity | 81.8% | 32.1% | 7.3% |
+
+These development runs used different prompts. A separate code editing task
+used more tokens with graph tools. See the [benchmark](BENCHMARK.md) for
+per-run data, answer format checks and limitations.
+
 ## Use the CLI and MCP
 
 The GUI defaults to `%USERPROFILE%\.unrealcodegraph\workspace.db`.
