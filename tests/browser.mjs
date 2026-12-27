@@ -71,6 +71,12 @@ try {
     }
     await command("Page.navigate",{url:address});
     await until(() => evaluate('typeof initialized !== "undefined" && initialized'));
+    assert.equal(await evaluate('byId("startup").value'), "ask");
+    for (const mode of ["window","browser","ask"]) {
+        await evaluate(`byId("startup").value="${mode}";byId("startup").onchange()`);
+        await until(() => evaluate('!byId("startup").disabled'));
+        assert.equal(readFileSync(join(folder,".unrealcodegraph","ui-startup"),"utf8"),mode);
+    }
     console.log("Initial device pixel ratio",await evaluate("window.devicePixelRatio"));
     const initialTree = await command("Accessibility.getFullAXTree");
     assert(initialTree.nodes.some(node=>node.role.value==="button" && node.name?.value));

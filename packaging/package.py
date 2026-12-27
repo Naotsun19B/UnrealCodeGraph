@@ -52,6 +52,14 @@ def add_licenses(archive: zipfile.ZipFile, packages: list[dict]) -> None:
         directory = Path(package["manifest_path"]).parent
         files = sorted(path for path in directory.iterdir()
                        if path.is_file() and path.name.upper().startswith(PREFIXES))
+        if identifier in ("webview2-com-0.39.1", "webview2-com-sys-0.39.1", "webview2-com-macros-0.8.1"):
+            # All three crates share the same upstream MIT license.
+            entry = {key: package[key] for key in ("name", "version", "license", "repository")}
+            entry["notices"] = ["webview2-rs.txt"]
+            if package["name"] == "webview2-com-sys":
+                entry["notices"].append("webview2-loader.txt")
+            inventory.append(entry)
+            continue
         if not files:
             files = [NOTICES / f"{identifier}.txt"]
         entry = {key: package[key] for key in ("name", "version", "license", "repository")}
@@ -63,7 +71,7 @@ def add_licenses(archive: zipfile.ZipFile, packages: list[dict]) -> None:
             archive.write(path, "licenses/" + name)
             entry["notices"].append(name)
         inventory.append(entry)
-    for component in ("llvm", "clang", "llvm-components"):
+    for component in ("llvm", "clang", "llvm-components", "webview2-rs", "webview2-loader"):
         archive.write(NOTICES / f"{component}.txt", f"licenses/{component}.txt")
     archive.writestr("licenses/dependencies.json", json.dumps(inventory, indent=2) + "\n")
 

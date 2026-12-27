@@ -4,14 +4,14 @@
 
 Explore Unreal Engine C++ on Windows x64. Find declarations and possible callers,
 compare engine versions, or look up C++ names referenced by a Blueprint.
-The browser, command line and read-only MCP server share a local SQLite index.
+The app window, browser, command line and read-only MCP server share a local SQLite index.
 
 ![The call graph for SimulateMovement with two callers, two callees and a source preview](examples/explorer-en.png)
 
 ## Try the included example
 
 1. Extract the **entire Windows x64 ZIP** to a writable folder. Keep `bin` and `lib` together.
-   Double-click `bin\ucg-desktop.exe`. The interface opens in your default browser.
+   Double-click `bin\ucg-desktop.exe`. Choose **App window** or **Default browser**.
    This example requires no Unreal installation, compiler or separate server.
 2. In an empty workspace, **Try Movement.cpp** indexes the sample and opens the
    search in step 3. To set your own label, choose **Add index** → **Browse…** and select [examples/Movement.cpp](examples/Movement.cpp).
@@ -22,7 +22,17 @@ The browser, command line and read-only MCP server share a local SQLite index.
 4. Choose **Exit** in the sidebar to stop the local process. Closing the tab
    leaves the process running until the idle timeout (normally four minutes).
 
-On first launch, a Japanese browser selects Japanese. Other browser languages
+Check **Remember my choice** to skip the prompt. In the sidebar, **Next launch**
+switches between **Ask each time**, **App window** and **Default browser**.
+The app window uses the installed Microsoft Edge WebView2 Runtime. If it
+cannot start, you can open the same workspace in your browser. Closing the
+app window stops its local process and requests cancellation of active indexing.
+
+Use `--window` or `--browser` for a single launch, or `--choose` to show the
+prompt again. These options work with `--db`, for example
+`.\bin\ucg-desktop.exe --window --db C:\Work\game.db`.
+
+On first launch, a Japanese browser or WebView selects Japanese. Other languages
 default to English. Switch between **English** and **日本語** at the top right.
 The choice persists across launches. CLI options and JSON keys stay in English.
 
@@ -41,7 +51,7 @@ Give each project or engine version its own label. **Open DB** selects an
 existing trusted database. **Refresh** updates the selected label after edits.
 **Stop** cancels an index update at a checkpoint.
 
-| Goal | In the browser |
+| Goal | In the GUI |
 | --- | --- |
 | Locate a declaration | Press Ctrl+K, enter a name such as `SButton::FArguments::Text` and press Enter. Press Escape in the search field or click × to clear the query without deleting history. |
 | Follow calls | In **Declarations**, select a function. Select names in the graph to explore related functions. **Calls** lists sites by spelling. |
@@ -50,7 +60,7 @@ existing trusted database. **Refresh** updates the selected label after edits.
 | Open the source | Select a result, choose VS Code, Rider or Visual Studio and click **Open in editor**. **Copy path** works without an IDE. |
 | Inspect a Blueprint | Choose **Inspect Blueprint** and select a supported uncooked UE5 `.uasset`. Select a function reference to search the current C++ index by name. |
 
-The browser shows up to eight candidates per label and up to eight call sites
+The GUI shows up to eight candidates per label and up to eight call sites
 per direction. Narrow broad searches with a qualified name. Tree-sitter recognizes
 common Unreal macros. Graph edges are syntax matches. Overloads, unrelated
 methods with the same name, build conditions and parser recovery can affect
@@ -76,7 +86,7 @@ the results. A missing match cannot prove that an API was removed.
 
 ## Use the CLI and MCP
 
-The browser defaults to `%USERPROFILE%\.unrealcodegraph\workspace.db`.
+The GUI defaults to `%USERPROFILE%\.unrealcodegraph\workspace.db`.
 The CLI defaults to `ucg.db` in the working directory. To query the example
 you just indexed, run this in PowerShell from the extracted folder.
 
@@ -90,7 +100,7 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 
 Copy the settings for your client from the JSON output. The command does
 not edit client files. To open a different CLI database in the browser,
-run `.\bin\ucg-desktop.exe --db C:\Work\game.db`.
+run `.\bin\ucg-desktop.exe --browser --db C:\Work\game.db`.
 
 For a shared engine index, replace the sample paths below. Run `index` again
 after edits or keep `watch` running in a separate terminal.
@@ -107,7 +117,7 @@ before using it on a project. Check the original source when `fallback` is true.
 
 ## Local data and privacy
 
-- The browser uses a random port on `127.0.0.1`. Keep the session URL private.
+- The standalone GUI uses a random port on `127.0.0.1`. Keep the session URL private.
 - Language, theme, editor, up to eight recent database paths and the last 30 distinct searches per database are stored under
   `%USERPROFILE%\.unrealcodegraph`. **Clear** removes the current database's history.
 - Open only trusted files and indexes. Databases can contain absolute paths,

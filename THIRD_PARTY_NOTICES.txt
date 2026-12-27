@@ -24,3 +24,9 @@ The SQLite amalgamation is bundled through libsqlite3-sys.
 https://sqlite.org/copyright.html
 
 The package does not include Unreal Engine, Windows SDK or project sources.
+
+WebView2 Rust bindings and Microsoft WebView2 SDK 1.0.3800.47
+https://github.com/wravery/webview2-rs
+https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47
+The desktop executable links the static loader. See licenses/webview2-rs.txt
+and licenses/webview2-loader.txt. The WebView2 Runtime is not bundled.

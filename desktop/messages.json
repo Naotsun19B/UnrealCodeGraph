@@ -1,4 +1,8 @@
 {
+  "startup": {"en":"Next launch","ja":"次回の起動方法"},
+  "askStartup": {"en":"Ask each time","ja":"毎回選ぶ"},
+  "appWindow": {"en":"App window","ja":"専用ウィンドウ"},
+  "defaultBrowser": {"en":"Default browser","ja":"既定のブラウザー"},
   "share": {"en":"Share symbol","ja":"シンボルを共有"},
   "missingReference": {"en":"The reference changed or is ambiguous. Select a result.","ja":"参照が変更されたか、候補が複数あります。結果を選択してください。"},
   "staticCall": {"en":"Clang · static","ja":"Clang · 静的確定"},

@@ -107,13 +107,24 @@ impl Session {
     }
 
     /// Do not abandon a transaction while a background job is running.
-    pub(super) fn active(&self, idle: Duration) -> bool {
+    pub(super) fn active(&self, idle: Option<Duration>) -> bool {
         !self.closed
-            && (self.last.elapsed() < idle
-                || self
-                    .worker
-                    .as_ref()
-                    .is_some_and(|_| self.last.elapsed() < idle * 4))
+            && idle.is_none_or(|limit| {
+                self.last.elapsed() < limit
+                    || (self.worker.is_some() && self.last.elapsed() < limit * 4)
+            })
+    }
+
+    /// Let the indexer reach a cancellation checkpoint before the native host exits.
+    pub(super) fn stop_worker(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(receiver) = self.worker.take() {
+            for update in receiver {
+                if !matches!(update, Update::Progress(_)) {
+                    break;
+                }
+            }
+        }
     }
 
     /// Derive a private history file from the workspace path.
@@ -225,6 +236,10 @@ impl Session {
         let text = |key: &str| command[key].as_str().unwrap_or_default().trim();
         let operation = text("op");
 
+        if operation == "startup" {
+            super::window::save(&self.directory, text("mode"))?;
+            return Ok(json!({}));
+        }
         if operation == THEME {
             let theme = text(THEME);
             ensure!(THEMES.contains(&theme), "preference");
@@ -257,7 +272,11 @@ impl Session {
         ensure!(self.worker.is_none(), "busy");
         let label = text("label");
         match operation {
-            "init" => self.roots(""),
+            "init" => {
+                let mut data = self.roots("")?;
+                data["startup"] = json!(super::window::saved(&self.directory));
+                Ok(data)
+            }
             "sample" => {
                 let executable = std::env::current_exe()?;
                 let sample = executable

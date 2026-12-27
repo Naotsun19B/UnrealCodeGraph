@@ -5,6 +5,7 @@ mod embed;
 mod model;
 mod native;
 mod session;
+mod window;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,16 +26,28 @@ const MAX_BYTES: u64 = 32768;
 /// Launch options for the desktop shortcut and automated browser tests.
 #[derive(Parser)]
 struct Options {
+    /// Open in a dedicated WebView2 window for this launch.
+    #[arg(long, group = "launch")]
+    window: bool,
+
+    /// Open in the default browser for this launch.
+    #[arg(long, group = "launch")]
+    browser: bool,
+
+    /// Ask again, ignoring a remembered startup choice.
+    #[arg(long, group = "launch")]
+    choose: bool,
+
     /// Use the same trusted database as the CLI.
     #[arg(long)]
     db: Option<PathBuf>,
 
     /// Print the private URL instead of opening the browser.
-    #[arg(long)]
+    #[arg(long, group = "launch")]
     no_browser: bool,
 
     /// Serve an isolated explorer over standard input and output.
-    #[arg(long, requires_all = ["db", "label"], conflicts_with = "no_browser")]
+    #[arg(long, requires_all = ["db", "label"], group = "launch")]
     embed: bool,
 
     /// Bind this embedded view to one existing index.
@@ -145,20 +158,36 @@ fn launch() -> Result<()> {
         .join(".unrealcodegraph");
     std::fs::create_dir_all(&directory)?;
     let mut session = session::Session::new(
-        options.db.unwrap_or_else(|| directory.join("workspace.db")),
-        directory,
+        options
+            .db
+            .clone()
+            .unwrap_or_else(|| directory.join("workspace.db")),
+        directory.clone(),
     );
+    let Some(mode) = window::choose(&options, &directory, session.language())? else {
+        return Ok(());
+    };
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let host = listener.local_addr()?.to_string();
     let token = native::token()?;
     let url = format!("http://{host}/#{token}");
-    if options.no_browser {
-        println!("{url}");
-    } else {
-        native::open(&url)?;
-    }
-    while session.active(IDLE) {
+    let window = match mode {
+        "window" => window::start(&url, session.language())?,
+        "url" => {
+            println!("{url}");
+            None
+        }
+        _ => {
+            native::open(&url)?;
+            None
+        }
+    };
+    while session.active(window.is_none().then_some(IDLE)) {
+        if window.as_ref().is_some_and(window::Host::finished) {
+            session.stop_worker();
+            break;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(false)?;

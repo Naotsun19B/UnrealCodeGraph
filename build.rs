@@ -5,6 +5,13 @@ use std::path::PathBuf;
 
 /// Link release CRT objects even in developer builds to match the LLVM distribution.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // TaskDialogIndirect requires version 6 of the Windows common controls.
+    println!("cargo:rustc-link-arg-bin=ucg-desktop=/MANIFEST:EMBED");
+    println!(concat!(
+        "cargo:rustc-link-arg-bin=ucg-desktop=/MANIFESTDEPENDENCY:type='win32' ",
+        "name='Microsoft.Windows.Common-Controls' version='6.0.0.0' ",
+        "processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+    ));
     let sdk_root = PathBuf::from(env::var("LLVM_ROOT")?);
     let library_directory = sdk_root.join("lib");
     println!("cargo:rerun-if-env-changed=LLVM_ROOT");

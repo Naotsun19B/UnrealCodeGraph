@@ -34,6 +34,24 @@ function loadWorkspace(data) {
     cursor = -1;
     navigation();
     databaseBytes = data.bytes;
+    if (!embedded && data.startup) {
+        const startup = byId("startup");
+        startup.hidden = startup.labels[0].hidden = false;
+        startup.value = data.startup;
+        let saved = startup.value;
+        startup.onchange = async () => {
+            startup.disabled = true;
+            try {
+                await api("startup",{mode:startup.value});
+                saved = startup.value;
+            } catch (reason) {
+                startup.value = saved;
+                error(reason);
+            } finally {
+                startup.disabled = false;
+            }
+        };
+    }
     if (["code","rider","visual"].includes(data.editor)) byId("editor").value = data.editor;
     const recent = byId("recentDb");
     recent.replaceChildren(new Option(t("recentDb"),""), ...data.recent.map(path => new Option(path,path)));
