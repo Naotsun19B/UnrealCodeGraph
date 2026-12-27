@@ -17,6 +17,7 @@ mod bridge {
             arguments: &[String],
             first: u32,
             last: u32,
+            focus: &str,
         ) -> String;
         fn precompile(header: &str, output: &str, arguments: &[String]) -> String;
         #[cxx_name = "checkImports"]
@@ -27,7 +28,7 @@ mod bridge {
 
 /// Preview preprocessor tokens without accepting compiler switches from the browser.
 pub fn expand_lines(path: &str, source: &str, first: u32, last: u32) -> Result<Value> {
-    expand_with(path, source, first, last, &[])
+    expand_with(path, source, first, last, &[], "")
 }
 
 /// Use only preprocessing switches approved by the local analysis reader.
@@ -37,8 +38,9 @@ pub(crate) fn expand_with(
     first: u32,
     last: u32,
     flags: &[String],
+    focus: &str,
 ) -> Result<Value> {
-    let encoded = bridge::expand_lines(path, source, &options(flags)?, first, last);
+    let encoded = bridge::expand_lines(path, source, &options(flags)?, first, last, focus);
     Ok(serde_json::from_str(&encoded)?)
 }
 

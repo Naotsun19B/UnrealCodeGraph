@@ -68,7 +68,8 @@ the results. A missing match cannot prove that an API was removed.
   selected candidates. Check the evidence and file locations before inferring a change.
 - **Macro expansion** uses supported defines, include paths and forced includes from
   one current complete Clang analysis, including UBT settings from `analyze-project`.
-  Unity, multiple configurations or unsupported flags use a standalone preview.
+  Unity previews include the wrapper context and show only the selected source.
+  Multiple configurations or unsupported flags use a standalone preview.
   Check the configuration marker before relying on conditional code.
 - Manage labels in the sidebar to check freshness, rename an index or remove it.
   Removing an index leaves the source files intact.

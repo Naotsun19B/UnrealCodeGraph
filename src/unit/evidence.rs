@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::semantic;
 
-/// Multiple configurations, Unity wrappers for expansion, and stale inputs need explicit fallback.
+/// Multiple configurations and stale inputs need explicit fallback.
 fn unique(connection: &Connection, label: &str, path: &str) -> Result<Option<Value>> {
     let mut statement =
         connection.prepare("SELECT report FROM units WHERE label=? AND path=? LIMIT 2")?;
@@ -29,9 +29,6 @@ fn unique(connection: &Connection, label: &str, path: &str) -> Result<Option<Val
 
 /// Recognize the preprocessor subset emitted by the UBT response translator.
 fn flags(report: &Value) -> Option<Vec<String>> {
-    if !report["unity"].is_null() {
-        return None;
-    }
     let mut arguments = report["arguments"].as_array()?.iter();
     let mut output = Vec::new();
     while let Some(value) = arguments.next() {
@@ -78,16 +75,22 @@ pub fn expand(connection: &Connection, fact: &Value, source: &str, line: u32) ->
     let path = fact["path"].as_str().context("path")?;
     let report = unique(connection, fact["origin"].as_str().context("origin")?, path)?;
     let options = report.as_ref().and_then(flags);
+    let wrapper = options
+        .as_ref()
+        .and_then(|_| report.as_ref()?["unity"].as_str());
+    let primary = wrapper.map(std::fs::read_to_string).transpose()?;
     let mut result = semantic::expand_with(
-        path,
-        source,
+        wrapper.unwrap_or(path),
+        primary.as_deref().unwrap_or(source),
         line.saturating_sub(12),
         line.saturating_add(12),
         options.as_deref().unwrap_or_default(),
+        if wrapper.is_some() { path } else { "" },
     )?;
     if options.is_some()
         && let Some(report) = report
     {
+        anyhow::ensure!(super::is_current(&report), "changedFile");
         result["configuration"] = report["configuration"].clone();
     }
     Ok(result)

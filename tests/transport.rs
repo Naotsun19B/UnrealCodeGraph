@@ -42,8 +42,11 @@ fn unity_keeps_sibling_context_without_importing_sibling_calls() -> Result<()> {
     fs::write(project.join("Demo.uproject"), "{}")?;
     let selected = project.join("Selected.cpp");
     let other = project.join("Other.cpp");
-    fs::write(&selected, "int Start(){return Helper();}")?;
-    fs::write(&other, "int Leaf(){return 1;} int Helper(){return Leaf();}")?;
+    fs::write(&selected, "int Start(){return Helper()+OFFSET;}")?;
+    fs::write(
+        &other,
+        "#define OFFSET 17\nint Leaf(){return 1;} int Helper(){return Leaf();}",
+    )?;
     for config in ["Debug", "Development"] {
         let build = folder.join(config);
         fs::create_dir_all(&build)?;
@@ -103,8 +106,26 @@ fn unity_keeps_sibling_context_without_importing_sibling_calls() -> Result<()> {
             .expect("analysis fingerprint"),
     ];
     assert_eq!(run(&database, &unit)?["status"], "complete");
+    let connection = ucg::index::reader(&database)?;
+    let fact = &ucg::index::lookup(&connection, "sample", "Start")?["matches"][0];
+    let source = fs::read_to_string(&selected)?;
+    let preview = ucg::unit::evidence::expand(&connection, fact, &source, 1)?;
+    assert_eq!(preview["configuration"], result["configuration"]);
+    assert_eq!(preview["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        preview["lines"][0]["text"],
+        "int Start ( ) { return Helper ( ) + 17 ; }"
+    );
     fs::write(&other, "int Helper(){return 1;}")?;
     assert_eq!(run(&database, &unit)?["status"], "stale");
+    let preview = ucg::unit::evidence::expand(&connection, fact, &source, 1)?;
+    assert!(preview["configuration"].is_null());
+    assert!(
+        preview["lines"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("OFFSET")
+    );
     fs::write(
         result["unity"].as_str().unwrap(),
         format!("#if 0\n#include \"{}\"\n#endif\n", path.replace('\\', "/")),

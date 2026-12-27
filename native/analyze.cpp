@@ -718,16 +718,17 @@ rust::String checkImports(
 namespace
 {
 	/**
-	 * Retain only the requested main-file excerpt, never whole included headers.
+	 * Retain only the requested file excerpt, never whole included headers.
 	 */
 	class ExpansionAction final : public clang::PreprocessorFrontendAction
 	{
 	public:
 		// Constructor.
-		ExpansionAction(llvm::json::Array& output, const unsigned first, const unsigned last)
+		ExpansionAction(llvm::json::Array& output, const unsigned first, const unsigned last, llvm::StringRef focus)
 			: Output(output)
 			, First(first)
 			, Last(last)
+			, Focus(focus)
 		{
 		}
 
@@ -737,6 +738,12 @@ namespace
 		{
 			auto& processor = getCompilerInstance().getPreprocessor();
 			const auto& manager = processor.getSourceManager();
+			const auto member = manager.getFileManager().getOptionalFileRef(Focus);
+			if (!Focus.empty() && !member)
+			{
+				return;
+			}
+
 			processor.EnterMainSourceFile();
 			clang::Token token;
 			unsigned previous = 0;
@@ -750,7 +757,8 @@ namespace
 				}
 
 				const auto position = manager.getExpansionLoc(token.getLocation());
-				if (!manager.isWrittenInMainFile(position))
+				const auto file = manager.getFileID(position);
+				if (Focus.empty() ? file != manager.getMainFileID() : manager.getFileEntryRefForID(file) != member)
 				{
 					continue;
 				}
@@ -794,6 +802,9 @@ namespace
 
 		// Last source line to emit.
 		const unsigned Last;
+
+		// Empty for standalone sources. Unity members use file identity across path spellings.
+		const llvm::StringRef Focus;
 	};
 }
 
@@ -802,7 +813,8 @@ rust::String expandLines(
 	const rust::Str source,
 	const rust::Slice<const rust::String> arguments,
 	const uint32_t first,
-	const uint32_t last
+	const uint32_t last,
+	const rust::Str focus
 )
 {
 	std::vector<std::string> options{"-xc++"};
@@ -813,7 +825,7 @@ rust::String expandLines(
 
 	llvm::json::Array lines;
 	const bool success = clang::tooling::runToolOnCodeWithArgs(
-		std::make_unique<ExpansionAction>(lines, first, last),
+		std::make_unique<ExpansionAction>(lines, first, last, llvm::StringRef(focus.data(), focus.size())),
 		llvm::StringRef(source.data(), source.size()),
 		options,
 		llvm::StringRef(path.data(), path.size())
