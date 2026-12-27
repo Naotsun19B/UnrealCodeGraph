@@ -2,9 +2,9 @@
 
 [Getting started](README.md) · **English** · [日本語](REFERENCE_JP.md)
 
-The tables use `ucg` as shorthand for `.\bin\ucg.exe`. Run PowerShell in the
-extracted folder. The examples below use a single database for both interfaces.
-First index the [sample](README.md) or set `$db` to an existing database.
+In the tables below, `ucg` is shorthand for `.\bin\ucg.exe`. Run PowerShell from the
+extracted folder. The examples share a single database between the GUI and CLI; index the
+[sample](README.md) first, or point `$db` to an existing database.
 
 ```powershell
 $ucg = (Resolve-Path .\bin\ucg.exe).Path
@@ -12,78 +12,79 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 & $ucg --db $db list
 ```
 
-Use `ucg --db PATH COMMAND`. The CLI default database is `ucg.db` in the working
-directory. Use absolute paths for long-running processes. Commands emit JSON on
-stdout, with optional `--progress` events on stderr. Run `ucg COMMAND --help` for
-the complete options. Replace uppercase arguments below with your own values.
+The general form is `ucg --db PATH COMMAND`. When `--db` is omitted, the CLI defaults to
+`ucg.db` in the current working directory. Always pass absolute paths for long-running
+processes. Commands emit JSON on stdout, with optional `--progress` events on stderr.
+Run `ucg COMMAND --help` for the full set of options, and replace uppercase placeholders
+below with your own values.
 
 ## Manage the local index
 
 | Command | Effect |
 | --- | --- |
-| `setup LABEL [INPUT] [--engine LABEL]` | Detect one project or plugin and index it |
-| `index LABEL SOURCE [--engine LABEL]` | Refresh a file, tree, installation or descriptor |
-| `discover [INPUT]` | Find descriptors, engine installations and generated responses |
-| `list` | Show roots, shared engines and disk usage |
-| `doctor LABEL` | Check freshness, coverage and environment |
-| `watch LABEL [--interval SECONDS] [--once]` | Refresh every 30 seconds by default |
-| `rebuild LABEL` | Force a fresh pass with stored ownership |
-| `remove LABEL --confirm` | Remove the local snapshot |
+| `setup LABEL [INPUT] [--engine LABEL]` | Detect a project or plugin and index it |
+| `index LABEL SOURCE [--engine LABEL]` | Index or refresh a file, folder, engine installation, or descriptor |
+| `discover [INPUT]` | Locate descriptors, engine installations, and generated response files |
+| `list` | Show registered roots, shared engines, and disk usage |
+| `doctor LABEL` | Check freshness, analysis coverage, and local environment |
+| `watch LABEL [--interval SECONDS] [--once]` | Refresh automatically (every 30 seconds by default) |
+| `rebuild LABEL` | Force a fresh pass using stored ownership |
+| `remove LABEL --confirm` | Delete the local index snapshot |
 
-Pass `--cancel-file PATH` and create that file to stop at the next checkpoint. A cancelled syntax transaction
-rolls back. Batch analysis commits each successful unit separately. Cancellation
-between units preserves completed results. Close other writers before maintenance.
+To cancel a long operation cleanly, pass `--cancel-file PATH` and create that file to stop at
+the next checkpoint. A cancelled syntax indexing transaction rolls back completely. Batch
+analysis commits each completed translation unit individually, so cancelling between units
+preserves finished results. Stop other writers before running maintenance commands.
 
 ## Query evidence
 
 | Command | Evidence |
 | --- | --- |
-| `query LABEL NAME` | Declarations, calls and dependencies |
-| `compare LEFT RIGHT NAME` | Changes and evidence on both sides |
-| `inspect ITEM...` | One to twelve ordered JSON objects |
-| `unit LABEL SOURCE CONFIGURATION` | Cached translation unit |
-| `path LABEL SOURCE CONFIGURATION FROM TO` | Static call path inside one unit |
-| `trace LABEL FROM TO` | Static path across analyzed sources |
-| `explore LABEL MODE NAME` | Investigation by mode |
+| `query LABEL NAME` | Declarations, calls, and dependencies |
+| `compare LEFT RIGHT NAME` | Differences and supporting evidence on both sides |
+| `inspect ITEM...` | One to twelve JSON objects inspected in order |
+| `unit LABEL SOURCE CONFIGURATION` | Cached translation unit analysis |
+| `path LABEL SOURCE CONFIGURATION FROM TO` | Static call path within a single unit |
+| `trace LABEL FROM TO` | Static call path across analyzed sources |
+| `explore LABEL MODE NAME` | Mode-specific investigation |
 
-Use `explore old,new history Type::Method` for ordered version labels.
-`related` finds syntax relationships including delegate operations.
-`reflection` follows native naming conventions for reflected declarations.
-`dependencies` lists module rules with limited literal Editor/Game guards.
-Other C# expressions can remain unknown. `symbol`, `impact`, `flow` and
-`overrides` use Clang evidence. Override candidates do not identify the actual
-runtime receiver. Flow tracks supported static transfers and can miss aliases.
-Use `--configuration` with semantic explore or trace to select a fingerprint.
-A `#ID` is local to the corresponding report.
-For `unit` and `path`, use the exact `source` and `configuration` returned by
-`analyze`. Keep the original path spelling even on Windows.
+Use `explore old,new history Type::Method` to inspect ordered version labels.
+`related` finds syntax-level relationships such as delegate operations, `reflection` follows
+native naming conventions for reflected declarations, and `dependencies` lists module rules
+with basic literal `Editor`/`Game` guards (arbitrary C# expressions may remain unknown).
+
+`symbol`, `impact`, `flow`, and `overrides` rely on Clang evidence. Override candidates alone
+do not identify the actual runtime receiver, and `flow` tracks supported static value transfers
+so it may miss aliases. Pass `--configuration` with semantic `explore` or `trace` queries to
+select a specific configuration fingerprint. Each `#ID` is local to its report. For `unit` and
+`path`, pass the exact `source` and `configuration` values returned by `analyze`, preserving
+the original path casing and spelling even on Windows.
 
 ## Inspect a Blueprint
 
-Run `ucg blueprint "Content/MyActor.uasset"` on a trusted uncooked standalone
-editor package (UE4 version 522 and UE5 version 1004 or 1012–1018, little endian,
-up to 256 MiB). No editor, project build or text export is needed.
-`call_nodes` contains typed FunctionReference fields from K2Node_CallFunction,
-CallParentFunction, CallArrayFunction, CallFunctionOnMember, Message and
-PromotableOperator nodes. See `node_class` for the serialized class.
-`function_imports` are separate package dependencies. Inspect `skipped`
-for unreadable nodes. Missing nodes cannot prove absence. Other derived node types,
-runtime execution, custom versions of the layout and cooked containers are
-outside this reader's scope.
+Run `ucg blueprint "Content/MyActor.uasset"` on a trusted, uncooked, standalone editor package
+(UE4 version 522, or UE5 version 1004 or 1012–1018; little endian; up to 256 MiB). No editor,
+project build, or text export is required.
 
-Call matches in the browser and MCP use `resolution`. A `static` match has a unique
-current Clang target for the call site. A `candidate` can be a spelling match or
-a virtual call with a known static type. An `unresolved` call needs source review.
+`call_nodes` contains typed `FunctionReference` fields extracted from `K2Node_CallFunction`,
+`CallParentFunction`, `CallArrayFunction`, `CallFunctionOnMember`, `Message`, and
+`PromotableOperator` nodes (see `node_class` for the serialized class). `function_imports`
+lists separate package dependencies, and `skipped` records any unreadable nodes. Missing nodes
+cannot prove absence. Other derived node types, runtime execution, custom serialization layouts,
+and cooked containers are outside the scope of this reader.
+
+Call matches in the browser and MCP include a `resolution` field: `static` indicates a unique,
+up-to-date Clang target for the call site; `candidate` indicates a name match or a virtual call
+with a known static type; and `unresolved` indicates a call that requires manual source review.
 Reanalyze after changing build settings. Runtime dispatch is not guaranteed.
 
 ## Analyze trusted sources
 
-Clang reports `indirect_candidates` for bounded immutable function-pointer
-bindings, member pointers and conditional choices. These declaration IDs are
-not static path edges. A separate `dispatch_target` records a virtual target
-when Clang can devirtualize the receiver. Writes through fixed local pointers
-can reach a reference parameter. Mutable pointers stop that traversal.
-Reanalyze existing units to populate the new fields.
+Clang reports `indirect_candidates` for bounded immutable function-pointer bindings, member
+pointers, and conditional choices; these declaration IDs are not treated as static path edges.
+A separate `dispatch_target` field records a virtual target when Clang can devirtualize the
+receiver. Writes through fixed local pointers can be tracked back to a reference parameter,
+while mutable pointers stop traversal. Reanalyze existing units to populate these fields.
 
 ```powershell
 & $ucg --db $db discover C:\Work\Game\Source\Game\Example.cpp --target UnrealEditor
@@ -94,60 +95,60 @@ Reanalyze existing units to populate the new fields.
 & $ucg --db $db watch game --analyze --target UnrealEditor --build-config Development --once
 ```
 
-`--share-pch` on project analysis or watch opts into sharing the first UBT
-forced include across units with identical arguments in one batch. The embedded
-Clang creates its own temporary prefix. It does not load an MSVC PCH. Recorded
-inputs are checked again before reuse. The batch reports `built`, `reused`,
-`cached`, `no_forced_include` or `fallback` in `pch`. If prefix preparation
-or validation fails, the unit is parsed with the original textual includes.
-Small batches can cost more than they save. Use ordinary analysis for headers
-whose behavior depends on the main file, time or other volatile context.
+Passing `--share-pch` to `analyze-project` or `watch --analyze` opts into sharing the first
+UBT forced include across translation units with identical arguments within a single batch.
+The embedded Clang builds its own temporary prefix rather than loading an MSVC PCH, and
+re-verifies recorded inputs before reuse. The batch reports `built`, `reused`, `cached`,
+`no_forced_include`, or `fallback` in the `pch` field; if prefix preparation or validation
+fails, the unit is parsed with the original textual includes. Small batches may cost more
+than they save, and headers whose behavior depends on the main file, timestamps, or other
+volatile context should use standard analysis.
 
-Use `--engine-root` or `UCG_ENGINE_ROOT` to select the installation. Automatic
-selection checks direct sources and generated unity members. For one source,
-`--response FILE` can narrow `--auto` or translate a trusted MSVC response with an
-explicit engine root. Append trusted Clang options after `--`. The configuration
-fingerprint depends on the working directory, options and any unity wrapper.
+Use `--engine-root` or `UCG_ENGINE_ROOT` to select the engine installation. Automatic
+selection inspects both direct sources and generated unity-build members. For a single source
+file, `--response FILE` can narrow `--auto` or translate a trusted MSVC response file with an
+explicit engine root. Append trusted Clang options after `--`. The configuration fingerprint
+incorporates the working directory, options, and any unity wrapper.
 
-Project analysis looks for indexed .cpp files with matching .cpp.obj.rsp inputs.
-Review each status, including missing, ambiguous, skipped, partial and failed.
-A successful command can include unsuccessful members. The limit counts selected
-members in path order, including cache hits. Omit it for a full pass. A cache hit
-requires a complete unit and matching hashes of recorded inputs. Rebuild after
-changes to the include search environment, especially newly introduced files.
+Project analysis matches indexed `.cpp` files with their corresponding `.cpp.obj.rsp` inputs.
+Check every status—including `missing`, `ambiguous`, `skipped`, `partial`, and `failed`—since
+an overall successful command can still contain unsuccessful members. `--limit` caps the number
+of selected members in path order (including cache hits); omit it for a full pass. Cache hits
+require a complete unit and matching hashes for all recorded inputs. Rebuild and reanalyze
+after changing the include search environment, especially when new headers are added.
 
 ## Check reflected declarations
 
-Use `ucg check-reflection LABEL Type::Function PATH.gen.cpp` with one current
-UFUNCTION declaration and the corresponding generated file under MODULE/UHT.
-The report includes registration, definition, header and link candidate lines.
-Check the module and include path before relying on generated evidence. Regenerate
-with your normal build if artifacts may be stale.
+Run `ucg check-reflection LABEL Type::Function PATH.gen.cpp` with a single current `UFUNCTION`
+declaration and its corresponding generated file under `MODULE/UHT`. The report returns line
+numbers for registration, definition, header, and link candidates. Verify the module and
+include path before relying on generated evidence, and regenerate artifacts with your normal
+build if they may be stale.
 
-Optional `--blueprint-text PATH` checks UTF-8 exported node text for explicit
-FunctionReference lines naming the same script module, class and member. Binary
-assets, self references, dynamic bindings and runtime targets remain unverified.
-Use `blueprint` for supported binary assets. Neither command runs the editor or UHT.
+The optional `--blueprint-text PATH` flag inspects UTF-8 exported node text for explicit
+`FunctionReference` lines naming the same script module, class, and member. Binary assets,
+self-references, dynamic bindings, and runtime targets are not verified by this flag; use
+`blueprint` for supported binary assets. Neither command launches the editor or UHT.
 
 ## Check Windows DLL imports
 
-Run `ucg check-imports Consumer.dll Provider.dll` on trusted x64 build outputs.
-Keep the original provider filename. This compares named imports, including
-delay imports, with its export table without executing either image. Inspect
-`missing`, `same_machine`, `forwarded` and `ordinals`. A missing direct dependency
-is reported separately. Forwarded exports and ordinal-only references remain
-unverified. Matching names cannot establish ABI, runtime loading or link success.
+Run `ucg check-imports Consumer.dll Provider.dll` on trusted x64 build outputs, keeping the
+original provider filename intact. This compares named imports (including delay-loaded imports)
+against the provider's export table without executing either binary. Inspect `missing`,
+`same_machine`, `forwarded`, and `ordinals`. A missing direct dependency is reported separately.
+Forwarded exports and ordinal-only references remain unverified, and matching names alone do
+not guarantee ABI compatibility, runtime loading, or link success.
 
 ## MCP over stdio
 
-`mcp-config` prints client settings. `mcp` serves newline-delimited JSON-RPC
-(protocol 2025-06-18). Use `mcp --inspect-only --brief` for investigations or
-`mcp-config --brief` to generate that configuration. No MCP tool launches Clang.
+`mcp-config` prints client configuration, and `mcp` serves newline-delimited JSON-RPC
+(protocol `2025-06-18`). Use `mcp --inspect-only --brief` for compact investigations, or
+`mcp-config --brief` to generate that configuration. No MCP tool invokes Clang.
 
-For the example below, index `game` first. For comparisons, register both
-`old` and `new` in the same database. Use the property that matches the client.
-The Codex entry is a TOML string. The other entries are JSON objects.
-Run only the line that prints your client's settings after the assignment.
+In the example below, index `game` first (and register both `old` and `new` in the same
+database for comparisons). Choose the property matching your client: the Codex entry is a
+TOML string, while the other entries are JSON objects. After assigning `$config`, run only
+the line for your client.
 
 ```powershell
 $config = & $ucg --db $db mcp-config --brief | ConvertFrom-Json
@@ -156,26 +157,29 @@ $config.claude | ConvertTo-Json -Depth 8
 $config.antigravity | ConvertTo-Json -Depth 8
 ```
 
-Omit `--brief` from `mcp-config` to expose the full read-only tool set.
-The tools `query`, `compare`, `explore`, `trace`, `unit` and `path` use the lowercase
-argument names in the table. For `inspect`, pass a single arguments object.
+Omit `--brief` from `mcp-config` to expose the full read-only tool set. The `query`,
+`compare`, `explore`, `trace`, `unit`, and `path` tools use the lowercase versions of the
+argument names shown in the tables above. For `inspect`, pass a single arguments object:
 
 ```json
 {"items":[{"label":"game","name":"Actor::Run"},{"label":"game","name":"Run","calls":true},{"label":"old","against":"new","name":"Actor::Run"}]}
 ```
 
-Use either `calls` or `against` per item. Calls start with spelling matches and
-retain available Clang evidence. A truncated sample contains at most eight matches
-per label and does not establish coverage. Add `"source":true` to an item for a
-hash-verified call expression or short definition (up to 512 UTF-8 bytes).
-With `calls`, a single short definition may appear as `definition_candidate`.
-It is independent evidence and does not confirm the runtime target.
-Refresh older indexes for definition spans. Check the file if only a signature
-is available. Client requests for original text may send code to a model provider.
-File indexes start at zero. Prepend `file_root` when present to each path in
-`files`. Brief results can include a compact signature or hash-checked source.
-Keep the fallback, staleness, recovery and ambiguity indicators when summarizing.
-If the included source is insufficient, read the relevant file locally.
+Each item may specify either `calls` or `against`, not both. `calls` starts with spelling
+matches and attaches any available Clang evidence. Truncated responses contain at most eight
+matches per label and do not establish complete coverage.
+
+Add `"source":true` to an item to retrieve a hash-verified call expression or short definition
+(up to 512 UTF-8 bytes). When combined with `calls`, a unique short definition may appear as
+`definition_candidate`; this is independent evidence and does not confirm the runtime target.
+Refresh older indexes to populate definition spans, and check the source file directly if only
+a signature is returned. Requesting original source text may transmit code to your model
+provider.
+
+File indexes are zero-based; prepend `file_root` (when present) to each path in `files`.
+Brief responses may include a compact signature or hash-verified source snippet. Preserve
+`fallback`, staleness, recovery, and ambiguity indicators when summarizing results, and read
+the relevant file locally whenever the included evidence is insufficient.
 
 ## Embed the explorer in a host
 
@@ -183,16 +187,16 @@ If the included source is insufficient, read the relevant file locally.
 bin\ucg-desktop.exe --embed --db "C:\Work\game.db" --label game
 ```
 
-Run one process per panel with redirected stdin/stdout, an absolute trusted DB path
-and an existing label. This mode opens no browser or listening port. It can read
-indexed files and any linked engine. Only attach clients authorized for that workspace.
-Keep the process, credentials, DB mapping and index updates on the trusted host.
+Launch one process per panel with redirected stdin/stdout, an absolute trusted DB path, and
+an existing label. This mode opens no browser and listens on no network port. Because it can
+read indexed files and any linked engine, only attach clients authorized for that workspace.
+Keep process lifecycle, credentials, DB mapping, and index updates on the trusted host.
 
-Use UTF-8 JSON, one object per LF-terminated line. Read the initial
-`{type:"ready",version:1,label,html}` and verify the version and label. Keep stderr
-separate. Set the sandbox before loading the returned HTML. The only wildcard
-message transfers a fresh port to that specific opaque-origin frame. Never add
-`allow-same-origin` or insert the HTML directly into the host page.
+Communication uses UTF-8 JSON, one object per LF-terminated line. Read the initial
+`{type:"ready",version:1,label,html}` message and verify both `version` and `label`. Keep
+stderr separate. Apply the `sandbox` attribute before loading the returned HTML. The sole
+wildcard `postMessage` transfers a fresh `MessagePort` to that specific opaque-origin frame.
+Never add `allow-same-origin` or inject the HTML directly into the host page.
 
 ```js
 const frame = document.createElement("iframe");
@@ -216,42 +220,46 @@ frame.srcdoc = ready.html;
 container.append(frame);
 ```
 
-The example assumes a trusted `container`, the checked `ready` message and two host
-callbacks. Implement `relay` by forwarding the frame's `{type:"request",id,command}`
-unchanged to that process in order. Limit each input line to 32,768 bytes including LF.
-Return the matching `{type:"result",id,data}`, including any `data.error`, within
-60 seconds. Do not log frames. They can contain paths and original code.
-The fixed-label API accepts init, search, neighbors, preview, pair, reference, clear
-and check. History is in memory. Manage indexes outside the panel.
+This example assumes a trusted `container`, the validated `ready` message, and two host
+callbacks. Implement `relay` by forwarding each `{type:"request",id,command}` message
+unchanged to the process in order (limiting each input line to 32,768 bytes including LF),
+and return the matching `{type:"result",id,data}`—including any `data.error`—within 60 seconds.
+Do not log messages, as they may contain file paths and source code. The fixed-label API
+accepts `init`, `search`, `neighbors`, `preview`, `pair`, `reference`, `clear`, and `check`.
+History is stored in memory only, and index management remains outside the panel.
 
-After `initialized`, send `open` with a name or a complete reference.
-`selected` tracks the preview and may carry a null reference. Only explicit user
-activation produces `share`, after another source hash check. Implement `appendDraft`
-as an append to an unsent draft. The versioned reference contains the label, origin,
-relative path, line, column, hash, kind, name, lookup and available signature,
-resolution and target metadata. Coordinates start at one. Preserve the reference
-when reopening a result. A mismatch emits `rejected`; never substitute the first hit.
-On teardown close the port and stdin and discard outstanding requests. After a
-workspace change or process failure, create a new panel and session.
+After `initialized`, send `open` with either a symbol name or a complete reference. `selected`
+tracks preview changes and may carry a `null` reference when cleared. Only explicit user
+activation emits `share`, following another source hash check; implement `appendDraft` to
+append the reference to an unsent draft.
+
+Each versioned reference includes `label`, `origin`, relative path, line, column, hash, kind,
+name, lookup, and any available signature, resolution, and target metadata (lines and columns
+are 1-based). Pass the full reference when reopening a result; if a mismatch emits `rejected`,
+do not substitute the first search hit. On teardown, close the port and stdin and discard
+outstanding requests. After a workspace change or process failure, create a new panel and
+session.
 
 ## Troubleshooting
 
-| Symptom | Check |
+| Symptom | What to check |
 | --- | --- |
-| The browser and CLI disagree | Compare the browser's DB path and label with `ucg --db PATH list`. |
-| Results are stale | Refresh the label, run `doctor` and repeat the relevant Clang analysis. |
-| Inputs are missing or ambiguous | Run `discover` and `analyze-project --plan` with the intended engine, target and build configuration. Use your normal UE build to regenerate missing files. |
-| An editor does not open | Check its installation or URL handler. Use **Copy path** to open the file manually. |
-| The language resets | Check write access to `%USERPROFILE%\.unrealcodegraph`. The GUI stores `en` or `ja` in `ui-language`. |
+| The browser and CLI disagree | Compare the browser's DB path and label with the output of `ucg --db PATH list`. |
+| Results are stale | Refresh the label, run `doctor`, and repeat any relevant Clang analysis. |
+| Inputs are missing or ambiguous | Run `discover` and `analyze-project --plan` with the intended engine, target, and build configuration. Run your normal UE build to regenerate missing files. |
+| An editor does not open | Verify its installation or URL handler, or use **Copy path** to open the file manually. |
+| The language resets | Check write permissions for `%USERPROFILE%\.unrealcodegraph`. The GUI saves `en` or `ja` in `ui-language`. |
 
 ## Version and database policy
 
-The CLI version follows Cargo.toml. During 0.x, minor releases may change JSON and
-storage. SQLite caches carry application ID 0x55434731 and storage version 1.
-Recognized unversioned caches receive the marker on refresh. Unknown versions
-are rejected. Treat indexes as disposable caches. Keep the previous binary and database
-together until the replacement passes `doctor` and representative queries. For
-an upgrade, stop watchers and MCP servers, create a new database, index engine
-labels before dependent projects, repeat semantic analysis and update client settings.
-Never run different versions against the same database. Downgrade using the previous
-pair. No cross-version migration or rollback of an in-place upgrade is guaranteed.
+The CLI version follows `Cargo.toml`. During `0.x`, minor releases may change JSON schemas and
+storage formats. SQLite caches carry application ID `0x55434731` and storage version `1`;
+recognized unversioned caches receive the marker on refresh, while unknown versions are
+rejected.
+
+Treat indexes as disposable caches. Keep the previous binary and database pair together until
+the replacement passes `doctor` and representative queries. When upgrading, stop all watchers
+and MCP servers, create a new database, index engine labels before dependent projects, rerun
+semantic analysis, and update client settings. Never run different versions against the same
+database. To downgrade, switch back to the previous binary and database pair. Cross-version
+migration and rollback of an in-place upgrade are not supported.

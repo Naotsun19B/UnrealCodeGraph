@@ -2,19 +2,19 @@
 
 **English** · [日本語](BENCHMARK_JP.md) · [README](README.md)
 
-How many tool calls does an agent need to answer six questions about C++ declarations?
-With batched, compact evidence, the median was **one call for Codex and Claude Code,
-four for Antigravity**. All three answered 18 of 18 items correctly in this condition.
-The time and token differences varied by client.
+How many tool calls does an AI agent need to answer six questions about C++ declarations?
+With compact, batched evidence, the median was **one call for Codex and Claude Code,
+and four for Antigravity**. Under this condition, all three clients answered 18 of 18 items
+correctly, though time and token savings varied by client.
 
-These are development measurements from December 26, 2026, before v0.1.0.
-The workload combines private project headers with Unreal Engine headers.
-Project and symbol names, source text, paths and transcripts are omitted.
+These measurements were recorded on December 26, 2026, using a pre-v0.1.0 development build.
+The workload combines private project headers with Unreal Engine headers; project names,
+symbol names, source text, file paths, and transcripts are omitted.
 
 ## Results for one six-question batch
 
-The table shows reductions in the median for **Brief** relative to **Search**.
-Each percentage is `100 × (1 − Brief / Search)`, rounded to one decimal place.
+The table below shows median reductions for **Brief** relative to **Search**.
+Each percentage is calculated as `100 × (1 − Brief / Search)` and rounded to one decimal place.
 
 | Client | Fewer MCP calls | Less elapsed time | Fewer processed tokens |
 |---|---:|---:|---:|
@@ -24,8 +24,8 @@ Each percentage is `100 × (1 − Brief / Search)`, rounded to one decimal place
 
 ### Measurements by configuration
 
-Calls, seconds and tokens are separate medians of three runs. Correct answers
-and strict JSON compliance are totals. A run answers all six questions.
+Each run answers all six questions. Calls, seconds, and tokens are independent medians across
+three runs; correct answers and strict JSON compliance are totals.
 
 | Client | Mode | MCP calls | Seconds | Tokens | Correct answers | JSON only |
 |---|---|---:|---:|---:|---:|---:|
@@ -39,49 +39,49 @@ and strict JSON compliance are totals. A run answers all six questions.
 | Antigravity | Inspect | 5 | 77.07 | 46,526 | 18/18 | 0/3 |
 | Antigravity | Brief | 4 | 77.24 | 44,789 | 18/18 | 0/3 |
 
-Codex used fewer calls with Inspect than with Search, yet elapsed time rose
-from 20.39 to 22.60 seconds and token use rose by 2.2%. With Brief, both
-fell below the Search baseline. For Antigravity, Brief and Inspect took
-almost the same time. The individual runs below show the variation.
+With Codex, **Inspect** reduced tool calls compared to **Search**, yet elapsed time increased
+from 20.39 to 22.60 seconds and token usage rose by 2.2%. With **Brief**, both dropped below
+the Search baseline. For Antigravity, **Brief** and **Inspect** took roughly the same time.
+See the per-run table below for trial-to-trial variation.
 
 ## What was measured
 
-- **Task.** One Japanese prompt asked six questions about five pre-indexed C++ headers.
-  Four questions covered overloads, declaration lines, access, argument types and counts,
-  and return types. Two compared signatures and deprecation across UE 5.8.4 and 5.9.0.
-- **Search.** The agent could use the benchmark's MCP text search and file read tools.
-  Shell commands, web search and edits were excluded.
-- **Inspect.** The same tools plus a batched UnrealCodeGraph `inspect` call.
-  The prompt requested source checks for items marked `fallback`.
-- **Brief.** The adapter used `mcp --inspect-only --brief`. The prompt allowed
-  source evidence already included in the response to satisfy the check.
-  Search and read remained available for missing evidence.
-- **Timing and scope.** The runner timed the agent CLI process from launch to exit,
-  including model responses and tool execution. Initial indexing and build time
-  were outside the measurement. Calls include failed attempts and retries.
-- **Scoring.** Answers were compared with expected values. Claude Code included an
-  extra type in one Search answer. For Antigravity, the scorer extracted the single
-  JSON array from surrounding prose. A consumer requiring bare JSON would have
-  rejected all nine of those responses.
-- **Tokens.** Codex counts input including cached tokens plus output. Claude Code
-  counts input, cache reads, cache creation and output. Antigravity reports
-  `total_tokens`. Compare modes within each client. These totals cannot establish
-  billing or quota savings.
+- **Task.** A single Japanese prompt asked six questions about five pre-indexed C++ headers:
+  four questions covered overloads, declaration lines, access specifiers, argument types and
+  counts, and return types; two compared signatures and deprecation attributes between
+  UE 5.8.4 and 5.9.0.
+- **Search.** The agent had access to the benchmark's MCP text-search and file-read tools.
+  Shell commands, web search, and file edits were disabled.
+- **Inspect.** The same tools plus UnrealCodeGraph's batched `inspect` call.
+  The prompt instructed the agent to verify original source files for items marked `fallback`.
+- **Brief.** The adapter ran `mcp --inspect-only --brief`. The prompt allowed source evidence
+  already included in the response to satisfy verification, while keeping search and read
+  available when evidence was missing.
+- **Timing and scope.** The runner timed the agent CLI process from launch to exit, including
+  model responses and tool execution. Initial indexing and build time were excluded. Call
+  counts include failed attempts and retries.
+- **Scoring.** Answers were compared against expected values. Claude Code included an extra
+  type in one Search answer. For Antigravity, the scorer extracted the single JSON array from
+  surrounding prose; a consumer requiring bare JSON would have rejected all nine responses.
+- **Tokens.** Codex reports input (including cached tokens) plus output; Claude Code reports
+  input, cache reads, cache creation, and output; Antigravity reports `total_tokens`. Compare
+  modes only within the same client—these totals cannot be used to calculate billing or quota
+  savings.
 
-Search and Inspect used the same instructions. Brief ran later with revised
-instructions. The run order was fixed, the sample was small, and cache state,
-provider behavior and model versions were not controlled across runs. These
-figures describe the tested workflows. They cannot isolate the effect of
-compression or predict time saved on an entire development task.
+Search and Inspect used identical instructions, whereas Brief was run later with revised
+instructions. Run order was fixed, the sample size was small, and cache state, provider
+behavior, and model versions were not controlled across runs. These figures describe the
+tested workflows only; they do not isolate the effect of response compression alone, nor do
+they predict time savings across an entire development task.
 
 ## Counterexample · editing C++ code
 
-A separate synthetic change task tested a behavior change with a constraint
-to preserve unrelated behavior. Each client ran once per condition. All six
-runs passed six checks each. The code compiled and ran, but all three clients
-processed **more** tokens with the graph tools despite making fewer calls.
+A separate synthetic editing task required changing specific behavior while preserving
+unrelated behavior. Each client ran once per condition, and all six runs passed all six checks.
+Although the code compiled and ran as expected, all three clients processed **more** tokens
+with the graph tools despite making fewer calls.
 
-Each cell shows search alone → graph-assisted work. Seconds cover the CLI run.
+Each cell shows search-only → graph-assisted results. Seconds cover the full CLI run.
 
 | Client | Calls | Seconds | Tokens |
 |---|---:|---:|---:|
@@ -91,7 +91,7 @@ Each cell shows search alone → graph-assisted work. Seconds cover the CLI run.
 
 ## Per-run data for the lookup task
 
-Values are in trial order, separated by slashes. Failed calls are included in calls.
+Values are listed in trial order, separated by slashes. Failed calls are included in total calls.
 
 | Client | Mode | Calls | Seconds | Tokens | Failed calls |
 |---|---|---:|---:|---:|---:|
@@ -105,8 +105,7 @@ Values are in trial order, separated by slashes. Failed calls are included in ca
 | Antigravity | Inspect | 5 / 5 / 3 | 64.53 / 84.09 / 77.07 | 42742 / 46526 / 47695 | 0 / 0 / 0 |
 | Antigravity | Brief | 4 / 5 / 2 | 71.54 / 83.23 / 77.24 | 44789 / 23030 / 45032 | 0 / 1 / 1 |
 
-To compare on your own project, prepare an index and an answer key first.
-Keep the client, model, question set and cache policy fixed, alternate the
-order of the modes and record answer accuracy alongside time and tokens.
-See [MCP setup](REFERENCE.md#mcp-over-stdio) for the compact configuration.
-The original private inputs are unavailable for an exact replay.
+To benchmark on your own project, prepare an index and an answer key first. Keep the client,
+model, question set, and cache policy fixed, alternate the order of modes, and record answer
+accuracy alongside elapsed time and tokens. See [MCP setup](REFERENCE.md#mcp-over-stdio)
+for the compact configuration. The original private inputs cannot be shared for an exact replay.
