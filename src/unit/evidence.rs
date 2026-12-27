@@ -122,10 +122,9 @@ fn target(report: &Value, fact: &Value) -> Option<Value> {
         .or_else(|| call["target"].as_u64())?;
     let symbol = report["declarations"].get(id as usize)?;
     let location = symbol.get("definition").unwrap_or(&symbol["location"]);
-    Some(
-        json!({"name":symbol["name"],"type":symbol["canonical"],"path":location["path"].as_str()?.replace('\\', "/"),
-        "start":location["start"],"line":location["line"],"dynamic":call["may_dispatch"]}),
-    )
+    Some(json!({"name":symbol["name"],"type":symbol["canonical"],
+        "configuration":report["configuration"],"path":location["path"].as_str()?.replace('\\', "/"),
+        "start":location["start"],"line":location["line"],"dynamic":call["may_dispatch"]}))
 }
 
 /// Revalidate each referenced unit once per lookup, leaving ambiguous calls as candidates.

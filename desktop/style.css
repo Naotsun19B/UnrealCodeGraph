@@ -335,3 +335,4 @@ header button,#clearQuery { padding:var(--s6) }
 #sides .difference { background:var(--current); color:var(--text-primary); font-weight:600 }
 #sides .difference .gutter { color:var(--text-primary) }
 @media(max-width:690px) { #sides {grid-template-columns:1fr} #sides pre {height:30vh} }
+[data-host="embedded"] :is(#db,#manage,aside .pair,#asset,aside footer,#editor,#open,#copy,#copyCode,#macroView,#svg,#png,#keyHelp dt:has(+ dd[data-text="open"]),#keyHelp dd[data-text="open"]) { display:none }

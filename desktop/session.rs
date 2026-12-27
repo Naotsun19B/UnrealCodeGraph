@@ -45,6 +45,9 @@ pub(super) struct Session {
     /// Private history location.
     directory: PathBuf,
 
+    /// Embedded views keep query history in memory, isolated from desktop settings.
+    pub(super) panel_history: Option<Vec<Value>>,
+
     /// Most recent query and graph evidence.
     facts: Vec<Value>,
 
@@ -73,6 +76,7 @@ impl Session {
         Self {
             database,
             directory,
+            panel_history: None,
             facts: Vec::new(),
             generation: 0,
             cancel: Arc::default(),
@@ -121,6 +125,9 @@ impl Session {
 
     /// Missing history is normal for new databases.
     fn history(&self) -> Result<Vec<Value>> {
+        if let Some(entries) = &self.panel_history {
+            return Ok(entries.clone());
+        }
         let path = self.history_path();
         if !path.try_exists()? {
             return Ok(Vec::new());
@@ -129,13 +136,25 @@ impl Session {
     }
 
     /// Save distinct queries with their original comparison target.
-    fn remember(&self, item: Value) -> Result<Vec<Value>> {
+    fn remember(&mut self, item: Value) -> Result<Vec<Value>> {
         let mut entries = self.history()?;
         entries.retain(|entry| entry != &item);
         entries.insert(0, item);
         entries.truncate(HISTORY_LIMIT);
-        std::fs::write(self.history_path(), serde_json::to_vec(&entries)?)?;
+        if self.panel_history.is_some() {
+            self.panel_history = Some(entries.clone());
+        } else {
+            std::fs::write(self.history_path(), serde_json::to_vec(&entries)?)?;
+        }
         Ok(entries)
+    }
+
+    /// Resolve a short-lived selection against this panel only.
+    pub(super) fn selected(&self, command: &Value) -> Result<&Value> {
+        ensure!(command["generation"] == self.generation, "changedResults");
+        self.facts
+            .get(command["id"].as_u64().context("id")? as usize)
+            .context("result")
     }
 
     /// Run short read operations synchronously on the loopback thread.

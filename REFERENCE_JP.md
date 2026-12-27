@@ -101,6 +101,42 @@ $config.antigravity | ConvertTo-Json -Depth 8
 
 1項目に `calls` と `against` は同時に指定できません。呼び出しは名前の一致から探し、利用できる Clang の根拠を添えます。上限を超えた場合はラベルごとに最大8件の抜粋です。項目に `"source":true` を付けると、ハッシュが一致した呼び出し式や短い関数定義（UTF-8 で512バイト以内）の原文を取得できます。`calls` も指定した場合、一意の短い定義が `definition_candidate` として付くことがあります。これは独立した候補で、実行先の確定を意味しません。古い索引は更新してください。シグネチャしか得られない場合はファイルを確認してください。原文の取得により、コードがモデル提供者に送られることがあります。ファイル番号は0から始まります。`file_root` がある場合、`files` 内のパスの先頭に付けてください。簡潔な結果にはシグネチャの要約や、ハッシュを照合したソースが含まれることがあります。要約時も `fallback`、鮮度、構文回復、曖昧さの情報を残し、根拠が不足していれば該当ファイルをローカルで確認してください。
 
+## ホストアプリに GUI を埋め込む
+
+```text
+bin\ucg-desktop.exe --embed --db "C:\Work\game.db" --label game
+```
+
+パネルごとに標準入出力をパイプに接続したプロセスを1つ起動します。信頼できる DB の絶対パスと既存のラベルを指定します。ブラウザーも待ち受けポートも開きません。索引にあるソースや紐付けたエンジンの情報を取得できるため、ワークスペースの閲覧権限があるクライアントだけを接続してください。プロセス、認証情報、DB の対応表、索引更新はホスト側で管理します。
+
+通信は UTF-8 の1行1 JSON、行末は LF です。最初に `{type:"ready",version:1,label,html}` を読み、版とラベルを照合します。標準エラーは分離します。HTML を読み込む前に sandbox を設定します。指定フレームのオリジンが不透明なため、最初のポート転送だけで送信先にワイルドカードを使います。`allow-same-origin` の追加やホストへの HTML の直接挿入は避けてください。
+
+```js
+const frame = document.createElement("iframe");
+frame.title = "Code Graph";
+frame.sandbox = "allow-scripts";
+const {port1, port2} = new MessageChannel();
+port1.onmessage = async ({data}) => {
+    if (data.type === "request") {
+        const result = await relay(data);
+        port1.postMessage(result);
+    } else if (data.type === "initialized") {
+        port1.postMessage({type:"open", reference:{name:"Actor::Run"}});
+    } else if (data.type === "share") {
+        appendDraft(data.reference);
+    }
+};
+frame.addEventListener("load", () => {
+    frame.contentWindow.postMessage({type:"ucg.connect",version:1,locale:"en",theme:"system"}, "*", [port2]);
+}, {once:true});
+frame.srcdoc = ready.html;
+container.append(frame);
+```
+
+例の `container` と検証済みの `ready`、2つの関数はホストが用意します。`relay` は `{type:"request",id,command}` を順に専用プロセスへ転送し、対応する `{type:"result",id,data}` を `data.error` も含めて60秒以内に返します。入力は LF 込みで1行32,768バイトまでです。パスやコードを含むため通信内容はログに残さないでください。対応する操作は init、search、neighbors、preview、pair、reference、clear、check です。履歴はメモリ内のみです。索引の管理はパネル外で行います。
+
+`initialized` の後、名前または完全な参照を指定して `open` を送ります。`selected` はプレビューの変化を通知し、選択解除時の参照は null です。利用者が明示的に共有を操作したときだけ、ソースのハッシュを再照合して `share` を送ります。`appendDraft` は未送信の下書きに追記する関数です。参照には版、ラベル、索引元、相対パス、行・列、ハッシュ、種別、名前、検索条件、利用可能なシグネチャや解決状態、接続先の情報が入ります。行と列は1始まりです。再表示には参照全体を渡し、`rejected` の場合は先頭候補で代用しないでください。終了時はポートと標準入力を閉じ、未処理の要求を破棄します。ワークスペース切替時やプロセス障害時には新しいパネルとセッションを作ります。
+
 ## 困ったときは
 
 | 症状 | 確認すること |

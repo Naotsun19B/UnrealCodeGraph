@@ -1,5 +1,6 @@
 // Exercise the actual loopback server in a disposable Chrome profile. Node 22+.
 import assert from "node:assert/strict";
+import {testEmbed} from "./embed.mjs";
 import {spawn, execFileSync} from "node:child_process";
 import {mkdtempSync, writeFileSync, readFileSync} from "node:fs";
 import {rm} from "node:fs/promises";
@@ -52,9 +53,9 @@ try {
     socket = new WebSocket(tabs.find(tab => tab.type==="page").webSocketDebuggerUrl);
     await once(socket,"open");
     let serial = 0;
-    async function command(method, params) {
+    async function command(method, params, sessionId) {
         const id = ++serial;
-        socket.send(JSON.stringify({id,method,params}));
+        socket.send(JSON.stringify({id,method,params,sessionId}));
         for (;;) {
             const [event] = await once(socket,"message",{signal:AbortSignal.timeout(30000)});
             const reply = JSON.parse(event.data);
@@ -113,6 +114,7 @@ try {
     const tree = await command("Accessibility.getFullAXTree");
     assert(tree.nodes.some(node=>node.role.value==="separator" && node.name?.value==="グラフの高さ"));
     await evaluate('byId("exit").click()');
+    await testEmbed({bin,db,source,launch,command,evaluate,until});
     console.log("Browser regression checks passed");
 } finally {
     if (socket?.readyState === WebSocket.OPEN) {

@@ -177,6 +177,63 @@ File indexes start at zero. Prepend `file_root` when present to each path in
 Keep the fallback, staleness, recovery and ambiguity indicators when summarizing.
 If the included source is insufficient, read the relevant file locally.
 
+## Embed the explorer in a host
+
+```text
+bin\ucg-desktop.exe --embed --db "C:\Work\game.db" --label game
+```
+
+Run one process per panel with redirected stdin/stdout, an absolute trusted DB path
+and an existing label. This mode opens no browser or listening port. It can read
+indexed files and any linked engine. Only attach clients authorized for that workspace.
+Keep the process, credentials, DB mapping and index updates on the trusted host.
+
+Use UTF-8 JSON, one object per LF-terminated line. Read the initial
+`{type:"ready",version:1,label,html}` and verify the version and label. Keep stderr
+separate. Set the sandbox before loading the returned HTML. The only wildcard
+message transfers a fresh port to that specific opaque-origin frame. Never add
+`allow-same-origin` or insert the HTML directly into the host page.
+
+```js
+const frame = document.createElement("iframe");
+frame.title = "Code Graph";
+frame.sandbox = "allow-scripts";
+const {port1, port2} = new MessageChannel();
+port1.onmessage = async ({data}) => {
+    if (data.type === "request") {
+        const result = await relay(data);
+        port1.postMessage(result);
+    } else if (data.type === "initialized") {
+        port1.postMessage({type:"open", reference:{name:"Actor::Run"}});
+    } else if (data.type === "share") {
+        appendDraft(data.reference);
+    }
+};
+frame.addEventListener("load", () => {
+    frame.contentWindow.postMessage({type:"ucg.connect",version:1,locale:"en",theme:"system"}, "*", [port2]);
+}, {once:true});
+frame.srcdoc = ready.html;
+container.append(frame);
+```
+
+The example assumes a trusted `container`, the checked `ready` message and two host
+callbacks. Implement `relay` by forwarding the frame's `{type:"request",id,command}`
+unchanged to that process in order. Limit each input line to 32,768 bytes including LF.
+Return the matching `{type:"result",id,data}`, including any `data.error`, within
+60 seconds. Do not log frames. They can contain paths and original code.
+The fixed-label API accepts init, search, neighbors, preview, pair, reference, clear
+and check. History is in memory. Manage indexes outside the panel.
+
+After `initialized`, send `open` with a name or a complete reference.
+`selected` tracks the preview and may carry a null reference. Only explicit user
+activation produces `share`, after another source hash check. Implement `appendDraft`
+as an append to an unsent draft. The versioned reference contains the label, origin,
+relative path, line, column, hash, kind, name, lookup and available signature,
+resolution and target metadata. Coordinates start at one. Preserve the reference
+when reopening a result. A mismatch emits `rejected`; never substitute the first hit.
+On teardown close the port and stdin and discard outstanding requests. After a
+workspace change or process failure, create a new panel and session.
+
 ## Troubleshooting
 
 | Symptom | Check |

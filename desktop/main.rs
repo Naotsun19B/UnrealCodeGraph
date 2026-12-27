@@ -1,6 +1,7 @@
 //! Ephemeral, authenticated loopback UI for a single trusted local workspace.
 #![windows_subsystem = "windows"]
 
+mod embed;
 mod model;
 mod native;
 mod session;
@@ -31,6 +32,32 @@ struct Options {
     /// Print the private URL instead of opening the browser.
     #[arg(long)]
     no_browser: bool,
+
+    /// Serve an isolated explorer over standard input and output.
+    #[arg(long, requires_all = ["db", "label"], conflicts_with = "no_browser")]
+    embed: bool,
+
+    /// Bind this embedded view to one existing index.
+    #[arg(long, requires = "embed")]
+    label: Option<String>,
+}
+
+/// Both transports render the same explorer without host-specific dependencies.
+fn page(language: &str, theme: &str, is_embedded: bool) -> String {
+    include_str!("index.html")
+        .replace("__LANGUAGE__", language)
+        .replace("__THEME__", theme)
+        .replace("__HOST__", if is_embedded { "embedded" } else { "browser" })
+        .replace(
+            "<!--POLICY-->",
+            if is_embedded { embed::POLICY } else { "" },
+        )
+        .replace("/*MESSAGES*/", include_str!("messages.json"))
+        .replace("/*STYLE*/", include_str!("style.css"))
+        .replace("/*APP*/", include_str!("app.js"))
+        .replace("/*TRANSPORT*/", include_str!("transport.js"))
+        .replace("/*EXPLORER*/", include_str!("explorer.js"))
+        .replace("/*EVIDENCE*/", include_str!("evidence.js"))
 }
 
 /// Verify host, origin and a secret never sent in a browser navigation request.
@@ -87,14 +114,7 @@ fn serve(
         Ok(None) => (
             "200 OK",
             "text/html",
-            include_str!("index.html")
-                .replace("__LANGUAGE__", session.language())
-                .replace("__THEME__", session.theme())
-                .replace("/*MESSAGES*/", include_str!("messages.json"))
-                .replace("/*STYLE*/", include_str!("style.css"))
-                .replace("/*APP*/", include_str!("app.js"))
-                .replace("/*EXPLORER*/", include_str!("explorer.js"))
-                .replace("/*EVIDENCE*/", include_str!("evidence.js")),
+            page(session.language(), session.theme(), false),
         ),
         Ok(Some(command)) => {
             session.last = Instant::now();
@@ -115,6 +135,12 @@ fn serve(
 /// Bind only to IPv4 loopback and let Windows select an available port.
 fn launch() -> Result<()> {
     let options = Options::try_parse()?;
+    if options.embed {
+        return embed::serve(
+            options.db.context("missing database")?,
+            options.label.context("missing label")?,
+        );
+    }
     let directory = PathBuf::from(std::env::var_os("USERPROFILE").context("USERPROFILE")?)
         .join(".unrealcodegraph");
     std::fs::create_dir_all(&directory)?;
@@ -152,6 +178,10 @@ fn launch() -> Result<()> {
 /// Surface launch failures even without a terminal.
 fn main() {
     if let Err(error) = launch() {
+        if std::env::args_os().any(|argument| argument == "--embed") {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
         let details = if error.to_string() == "missingEditor" {
             "Check your default browser. / 既定のブラウザーを確認してください。".to_owned()
         } else {
@@ -189,6 +219,7 @@ mod tests {
         for source in [
             include_str!("index.html"),
             include_str!("app.js"),
+            include_str!("transport.js"),
             include_str!("explorer.js"),
             include_str!("evidence.js"),
         ] {

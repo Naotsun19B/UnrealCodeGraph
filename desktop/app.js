@@ -1,7 +1,8 @@
 "use strict";
 const byId = id => document.getElementById(id);
 const messages = JSON.parse(byId("messages").textContent);
-const modes = ["declarations","calls","related","compare"];
+const embedded = document.documentElement.dataset.host === "embedded";
+const modes = embedded ? ["declarations","calls","related"] : ["declarations","calls","related","compare"];
 const language = byId("language");
 let locale = document.documentElement.dataset.language || (/^ja(-|$)/i.test(navigator.language) ? "ja" : "en");
 let entries = [], graphPage = 0, lastError, sourceError, searching = false, initialized = false;
@@ -78,9 +79,7 @@ for (const input of document.querySelectorAll("input[required]")) {
     input.oninvalid = () => input.setCustomValidity(t("required"));
     input.addEventListener("input", () => input.setCustomValidity(""));
 }
-const token = location.hash.slice(1) || sessionStorage.getItem("session");
-sessionStorage.setItem("session", token);
-history.replaceState(null, "", "/");
+/*TRANSPORT*/
 const query = byId("query"), label = byId("label"), other = byId("other");
 let roots = [], mode = "declarations", found, selected, requestId = 0, previewId = 0;
 let timer, closed = false;
@@ -104,16 +103,13 @@ function error(reason) {
     notice.textContent = reason ? t("scanFailure") + " " + describe(reason) : "";
     if (reason?.operation === "search" && query.value.trim()) {
         notice.append(button(t("retry"), search));
-    } else if (reason && reason.operation !== "blueprint" && !reason.operation) {
+    } else if (!embedded && reason && reason.operation !== "blueprint" && !reason.operation) {
         notice.append(button(t("add"), () => byId("add").click()));
     }
 }
 window.onunhandledrejection = event => error(event.reason);
 async function api(op, args = {}) {
-    const response = await fetch("/api", {method:"POST", headers:{"X-Ucg":token},
-        body:JSON.stringify({op, locale, ...args})}).catch(() => {throw Error("restart");});
-    if (!response.ok) throw Error("restart");
-    const data = await response.json();
+    const data = await transport.request({op, locale, ...args});
     if (data.error) throw Object.assign(Error(data.error), {operation:op});
     return data;
 }
@@ -173,6 +169,7 @@ function choose(key) {
     other.hidden = key !== "compare";
 }
 function resetView() {
+    transport.reset();
     searching = false;
     requestId++;
     previewId++;
@@ -267,7 +264,9 @@ function selectMatch(id) {
     return preview(id);
 }
 
-async function search() {
+async function search(preferred = null) {
+    transport.reset();
+    previewId++;
     byId("clearQuery").hidden = !query.value;
     const current = ++requestId;
     error("");
@@ -284,6 +283,7 @@ async function search() {
         .finally(() => {if (current === requestId) searching = false;});
     if (current !== requestId) return;
     found = data;
+    found.lookup = {name:query.value.trim(),mode};
     linkEvidence(data);
     rememberView();
     partners.clear();
@@ -305,7 +305,22 @@ async function search() {
     }));
     describeMatches(data);
     byId("map").hidden = !data.graph;
-    if (data.count) await selectMatch(data.graph?.focus ?? 0);
+    if (embedded && preferred?.hash) {
+        const matches = data.rows.map((row,id) => ({row,id})).filter(({row}) =>
+            row.origin===preferred.origin && row.name===preferred.name && row.kind===preferred.kind &&
+            row.hash===preferred.hash && row.line===preferred.line && row.column===preferred.column &&
+            (!preferred.configuration || row.clang?.configuration===preferred.configuration) &&
+            row.path.endsWith("/"+preferred.path) && !row.stale);
+        if (matches.length!==1) {
+            await preview(undefined);
+            error(Error("missingReference"));
+            transport.reject("missingReference");
+            return;
+        }
+        const id = matches[0].id;
+        if (id<data.count) await selectMatch(id);
+        else await preview(id);
+    } else if (data.count) await selectMatch(data.graph?.focus ?? 0);
     else await preview(undefined);
 }
 function describeMatches(data) {
@@ -453,6 +468,7 @@ function highlight(block, line, comment) {
 }
 
 async function preview(id, context = 12) {
+    transport.reset();
     excerptSize = context;
     const current = ++previewId;
     const row = found.rows[id], code = byId("code");
@@ -480,7 +496,7 @@ async function preview(id, context = 12) {
         explain(row);
         byId("macroView").disabled = true;
         code.textContent = describe(sourceError);
-        if (sourceError.message === "changedFile") code.append(button(t("rebuild"), () => index("refresh")));
+        if (!embedded && sourceError.message === "changedFile") code.append(button(t("rebuild"), () => index("refresh")));
         return;
     }
     byId("open").disabled = byId("copyCode").disabled = byId("pair").disabled = false;
@@ -501,6 +517,7 @@ async function preview(id, context = 12) {
         code.scrollTop += offset - 4 * target.offsetHeight;
     }
     code.scrollLeft = 0;
+    transport.select(result.reference);
 }
 async function heartbeat() {
     if (closed) return;
@@ -629,7 +646,7 @@ document.onkeydown = event => {
         selectMatch(id);
         byId("list").children[id].focus();
     }
-    if (event.ctrlKey && event.key === "Enter" && found && !byId("open").disabled) {
+    if (!embedded && event.ctrlKey && event.key === "Enter" && found && !byId("open").disabled) {
         event.preventDefault();
         byId("open").click();
     }
@@ -642,4 +659,4 @@ document.onkeydown = event => {
 /*EXPLORER*/
 /*EVIDENCE*/
 paintLanguage();
-api("init").then(data => {show(data);heartbeat();});
+transport.start();

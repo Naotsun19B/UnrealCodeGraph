@@ -1,4 +1,6 @@
 {
+  "share": {"en":"Share symbol","ja":"シンボルを共有"},
+  "missingReference": {"en":"The reference changed or is ambiguous. Select a result.","ja":"参照が変更されたか、候補が複数あります。結果を選択してください。"},
   "staticCall": {"en":"Clang · static","ja":"Clang · 静的確定"},
   "possibleCall": {"en":"Candidate","ja":"推定"},
   "unresolvedCall": {"en":"Unresolved","ja":"未解決"},
