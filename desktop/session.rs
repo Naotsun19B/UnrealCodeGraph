@@ -19,6 +19,12 @@ use ucg::index::{self, Scope};
 /// Search history is per database and never stored in the shared index.
 const HISTORY_LIMIT: usize = 30;
 
+/// Only the last few locally opened databases may be reopened by index.
+const RECENT_FILE: &str = "recent.json";
+
+/// The editor choice, like language, is independent of the random port.
+const EDITOR_FILE: &str = "editor";
+
 /// Browser ports change at every startup, so store this outside browser storage.
 const LANGUAGE_FILE: &str = "ui-language";
 
@@ -138,13 +144,35 @@ impl Session {
         model::run(&self.database, action, &self.cancel, &sender)
     }
 
+    /// Never use a browser-supplied filesystem path to reopen an index.
+    fn recent(&self) -> Vec<PathBuf> {
+        std::fs::read(self.directory.join(RECENT_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
     /// List available labels and return the workspace identity.
     fn roots(&self, selected: &str) -> Result<Value> {
-        let Update::Roots(labels, _) = self.execute(Action::Open)? else {
-            bail!("missing roots")
+        let list = if self.database.try_exists()? {
+            index::maintenance::list(&self.database)?
+        } else {
+            json!({"labels":[],"database_bytes":0})
         };
+        let mut recent = self.recent();
+        if self.database.is_file() && recent.first() != Some(&self.database) {
+            recent.retain(|path| path != &self.database);
+            recent.insert(0, self.database.clone());
+            recent.truncate(8);
+            std::fs::write(
+                self.directory.join(RECENT_FILE),
+                serde_json::to_vec(&recent)?,
+            )?;
+        }
+        let editor = std::fs::read_to_string(self.directory.join(EDITOR_FILE)).unwrap_or_default();
         Ok(
-            json!({"labels":labels,"selected":selected,"database":self.database,"history":self.history()?}),
+            json!({"labels":list["labels"],"bytes":list["database_bytes"],"selected":selected,
+            "database":self.database,"history":self.history()?,"recent":recent,"editor":editor}),
         )
     }
 
@@ -157,7 +185,7 @@ impl Session {
             match receiver.try_recv() {
                 Ok(Update::Progress(message)) => self.progress = message,
                 Err(TryRecvError::Empty) => return Ok(json!({"progress":self.progress})),
-                Ok(Update::Roots(_, selected)) => {
+                Ok(Update::Roots(selected)) => {
                     self.worker = None;
                     return self.roots(&selected);
                 }
@@ -185,6 +213,12 @@ impl Session {
             return Ok(json!({}));
         }
 
+        if operation == "preference" {
+            let editor = text("editor");
+            ensure!(matches!(editor, "code" | "visual" | "rider"), "preference");
+            std::fs::write(self.directory.join(EDITOR_FILE), editor).context("preference")?;
+            return Ok(json!({}));
+        }
         if operation == "language" {
             let language = text("language");
             ensure!(matches!(language, "en" | "ja"), "preference");
@@ -231,6 +265,46 @@ impl Session {
                     "needAsset"
                 );
                 ucg::blueprint::inspect(path)
+            }
+            "recent" => {
+                let path = self
+                    .recent()
+                    .into_iter()
+                    .find(|path| path.to_str() == Some(text("database")))
+                    .context("unknown database")?;
+                index::maintenance::list(&path)?;
+                self.database = path;
+                self.facts.clear();
+                self.roots("")
+            }
+            "rename" | "remove" => {
+                ensure!(
+                    command["database"] == json!(self.database),
+                    "changedResults"
+                );
+                let replacement = text("replacement");
+                let mut history = self.history()?;
+                if operation == "rename" {
+                    index::maintenance::rename(&self.database, label, replacement)?;
+                    for entry in &mut history {
+                        for key in ["label", "other"] {
+                            if entry[key] == label {
+                                entry[key] = json!(replacement);
+                            }
+                        }
+                    }
+                } else {
+                    ensure!(text("confirm") == label && !label.is_empty(), "needLabel");
+                    index::maintenance::remove(&self.database, label)?;
+                    history.retain(|item| item["label"] != label && item["other"] != label);
+                }
+                self.facts.clear();
+                std::fs::write(self.history_path(), serde_json::to_vec(&history)?)?;
+                self.roots(replacement)
+            }
+            "check" => {
+                let report = index::maintenance::doctor(&self.database, label)?;
+                Ok(json!({"fresh":report["sources_fresh"]}))
             }
             "database" => {
                 if let Some(path) = native::pick(operation, text("locale")) {
@@ -306,13 +380,72 @@ impl Session {
                     json!({"generation":self.generation,"status":status,"rows":self.facts,"count":count,"graph":graph,"history":history}),
                 )
             }
+            "neighbors" => {
+                ensure!(command["generation"] == self.generation, "changedResults");
+                let name = text("name");
+                ensure!(!name.is_empty(), "needSymbol");
+                let Update::Matches(status, mut rows) = self.execute(Action::Search(
+                    label.to_owned(),
+                    name.to_owned(),
+                    Scope::Declarations,
+                ))?
+                else {
+                    bail!("missing results")
+                };
+                let count = rows.len();
+                let graph = if rows.iter().any(|row| row["kind"] == "function") {
+                    connections(&self.database, label, name, &mut rows)?
+                } else {
+                    Value::Null
+                };
+                Ok(json!({"rows":rows,"graph":graph,"count":count,"status":status}))
+            }
+            "pair" => {
+                ensure!(command["generation"] == self.generation, "changedResults");
+                let fact = self
+                    .facts
+                    .get(command["id"].as_u64().context("id")? as usize)
+                    .context("result")?;
+                let path = fact["path"].as_str().context("path")?;
+                let stem = Path::new(path)
+                    .file_stem()
+                    .context("stem")?
+                    .to_string_lossy();
+                let connection = index::reader(&self.database)?;
+                let mut statement = connection.prepare(
+                    "SELECT path,hash FROM files WHERE label=?1 AND lower(path) LIKE '%'||lower(?2)||'.%'"
+                )?;
+                let mut rows =
+                    statement.query([fact["origin"].as_str().context("origin")?, &stem])?;
+                let mut candidates = Vec::new();
+                let header =
+                    |file: &str| matches!(file.rsplit('.').next(), Some("h" | "hpp" | "inl"));
+                while let Some(row) = rows.next()? {
+                    let candidate: String = row.get(0)?;
+                    if header(&candidate) == header(path)
+                        || Path::new(&candidate).file_stem() != Path::new(path).file_stem()
+                    {
+                        continue;
+                    }
+                    candidates.push(json!({"path":candidate,"hash":row.get::<_,String>(1)?,
+                        "line":1,"name":fact["name"],"origin":fact["origin"]}));
+                }
+                ensure!(candidates.len() == 1, "noPair");
+                let id = self.facts.len();
+                self.facts.extend(candidates);
+                Ok(json!({"id":id,"row":self.facts[id]}))
+            }
             "preview" | "editor" => {
                 ensure!(command["generation"] == self.generation, "changedResults");
                 let fact = self
                     .facts
                     .get(command["id"].as_u64().context("id")? as usize)
                     .context("result")?;
-                let source = model::preview(fact)?;
+                let source = if let Some(context) = command["context"].as_u64() {
+                    model::excerpt(fact, context as usize)?
+                } else {
+                    model::preview(fact)?
+                };
                 if operation == "editor" {
                     open_editor(
                         text("editor"),
@@ -579,6 +712,38 @@ mod tests {
             };
             assert_eq!(result["rows"][target]["name"], expected);
         }
+        Ok(())
+    }
+
+    /// Renaming and removal affect only the index, never project files.
+    #[test]
+    fn manages_labels_and_source_pairs() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let database = root.join("test.db");
+        let source = root.join("Test.cpp");
+        std::fs::write(&source, "void Example(){}")?;
+        std::fs::write(root.join("Test.h"), "// header")?;
+        let mut session = Session::new(database.clone(), root.into());
+        session.execute(Action::Index("before".into(), root.into(), None))?;
+        let renamed = session.handle(&json!({"op":"rename","database":database,
+            "label":"before","replacement":"after"}))?;
+        assert!(renamed["labels"][0]["checked"].is_number());
+        let search = session.handle(&json!({"op":"search","mode":"declarations",
+            "label":"after","name":"Example"}))?;
+        let pair =
+            session.handle(&json!({"op":"pair","generation":search["generation"],"id":0}))?;
+        assert!(
+            pair["row"]["path"]
+                .as_str()
+                .context("path")?
+                .ends_with("Test.h")
+        );
+        let mut removal = json!({"op":"remove","label":"after","database":database});
+        assert!(session.handle(&removal).is_err());
+        removal["confirm"] = json!("after");
+        assert_eq!(session.handle(&removal)?["labels"], json!([]));
+        assert!(source.exists());
         Ok(())
     }
 

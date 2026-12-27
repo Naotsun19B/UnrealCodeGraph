@@ -1,4 +1,4 @@
-//! Maintenance is only exposed by explicit local CLI commands.
+//! Maintenance is exposed by explicit local commands.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -43,7 +43,64 @@ pub fn list(database: &Path) -> Result<Value> {
             "files":row.get::<_,i64>(4)?,"units":row.get::<_,i64>(5)?}),
         );
     }
+    if connection.table_exists(None, "refresh_times")? {
+        let mut dates = connection.prepare("SELECT checked FROM refresh_times WHERE label=?")?;
+        for item in &mut labels {
+            let label = item["label"].as_str().unwrap_or_default();
+            let mut matches = dates.query([label])?;
+            if let Some(record) = matches.next()? {
+                item["checked"] = json!(record.get::<_, i64>(0)?);
+            }
+        }
+    }
     Ok(json!({"labels":labels,"database_bytes":bytes,"compact":is_compact(&connection)?}))
+}
+
+/// Preserve file ids and engine references while invalidating in-flight work on either name.
+pub fn rename(database: &Path, label: &str, replacement: &str) -> Result<()> {
+    ensure!(!replacement.trim().is_empty(), "needLabel");
+    let mut connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::check_storage(&connection)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let exists: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM roots WHERE label=?)",
+        [replacement],
+        |row| row.get(0),
+    )?;
+    ensure!(!exists, "duplicate");
+    ensure!(
+        transaction.execute(
+            "UPDATE roots SET label=? WHERE label=?",
+            [replacement, label]
+        )? == 1,
+        "unknown label"
+    );
+    transaction.execute(
+        "UPDATE roots SET engine=? WHERE engine=?",
+        [replacement, label],
+    )?;
+    for table in [
+        "files",
+        "facts",
+        "syntax_versions",
+        "units",
+        "refresh_times",
+    ] {
+        if transaction.table_exists(None, table)? {
+            transaction.execute(
+                &format!("UPDATE {table} SET label=? WHERE label=?"),
+                [replacement, label],
+            )?;
+        }
+    }
+    if transaction.table_exists(None, "requests")? {
+        transaction.execute(
+            "UPDATE requests SET serial=serial+1 WHERE label IN (?,?)",
+            [label, replacement],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
 }
 
 /// Remove exactly one label without touching any source files or orphaning projects.
@@ -61,7 +118,13 @@ pub fn remove(database: &Path, label: &str) -> Result<Value> {
         transaction.execute("DELETE FROM roots WHERE label=?", [label])? == 1,
         "unknown label"
     );
-    for table in ["facts", "files", "units", "syntax_versions"] {
+    for table in [
+        "facts",
+        "files",
+        "units",
+        "syntax_versions",
+        "refresh_times",
+    ] {
         if transaction.table_exists(None, table)? {
             transaction.execute(&format!("DELETE FROM {table} WHERE label=?"), [label])?;
         }

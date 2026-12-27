@@ -24,7 +24,8 @@
   <div class="caption"><span data-text="workspace"></span> <button id="db" class="plain" data-text="db"></button></div>
   <div id="workspace"></div>
   <select id="label" data-aria="scope"></select>
-  <div id="stats"></div>
+  <div class="caption"><div id="stats"></div><button class="plain" id="manage" data-text="manage"></button></div>
+  <select id="recentDb" data-aria="recentDb" hidden></select>
   <div class="pair"><button id="add" data-text="add"></button><button id="refresh" data-text="refresh"></button></div>
   <button id="asset" data-text="asset"></button>
   <hr>
@@ -39,7 +40,7 @@
   <footer><span><i></i> <span data-text="local"></span></span><button class="plain" id="exit" data-text="exit"></button></footer>
 </aside>
 <main>
-  <header><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
+  <header><button id="backNav" data-aria="backNav" disabled>←</button><button id="forwardNav" data-aria="forwardNav" disabled>→</button><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
   <form id="search" role="search" data-aria="symbol">
     <div class="bar"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
       <input id="query" aria-keyshortcuts="Control+k" data-placeholder="query" autocomplete="off" required data-aria="symbol">
@@ -51,18 +52,41 @@
   <section id="welcome"><div class="motif">⑂</div><h2 id="intro"></h2><p id="tip"></p><div id="samples"></div></section>
   <div id="results" hidden>
     <section id="map">
-      <div class="sectionTitle"><h2 data-text="graph"></h2><small id="warning"></small><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" aria-expanded="true" aria-controls="graph" data-text="fold"></button></div>
+      <div class="sectionTitle"><h2 data-text="graph"></h2><small id="warning"></small>
+        <div class="tools">
+          <button id="zoomOut" data-aria="zoomOut">−</button><button id="zoomReset" data-aria="zoomReset">100%</button>
+          <button id="zoomIn" data-aria="zoomIn">+</button><button id="fit" data-text="fit"></button>
+          <button id="levels" data-text="levels" aria-expanded="false"></button>
+        </div><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" aria-expanded="true" aria-controls="graph" data-text="fold"></button></div>
       <div id="graph"><div id="canvas"><svg id="edges" aria-hidden="true"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
+      <div id="tree" hidden></div>
     </section>
     <div id="split">
       <section class="matches"><div class="sectionTitle"><h2 data-text="results"></h2><small id="count"></small></div><div id="list"></div></section>
       <section id="preview">
         <div class="sectionTitle"><h2 id="file"></h2><button id="copy" class="plain" data-text="copy"></button><button id="open" data-text="open"></button></div>
-        <div id="path"></div><pre id="code" tabindex="0" role="region" aria-labelledby="file"></pre>
+        <div class="fileTools">
+          <div id="path"></div>
+          <div class="tools">
+            <button id="more" data-text="more"></button><button id="copyCode" data-text="copyCode"></button>
+            <button id="pair" data-text="pair"></button>
+          </div>
+        </div><pre id="code" tabindex="0" role="region" aria-labelledby="file"></pre>
       </section>
     </div>
   </div>
 </main>
+<dialog id="manager" aria-labelledby="manageTitle">
+  <div class="pair"><h2 id="manageTitle" data-text="manageTitle"></h2><button data-text="close" id="closeManager"></button></div>
+  <h3 id="managed"></h3><p id="details"></p>
+  <button id="check" data-text="check"></button>
+  <p id="freshness" role="status"></p>
+  <label for="replacement" data-text="checkLabel"></label>
+  <div class="pair"><input id="replacement"><button id="rename" data-text="rename"></button></div>
+  <label for="confirmation" data-text="confirmLabel"></label>
+  <div class="pair"><input id="confirmation"><button id="remove" data-text="remove" disabled></button></div>
+  <p id="manageError" role="alert"></p>
+</dialog>
 <dialog id="dialog" aria-labelledby="createTitle">
 <form id="create">
   <h2 id="createTitle" data-text="create"></h2>

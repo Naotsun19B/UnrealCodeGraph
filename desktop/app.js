@@ -186,7 +186,8 @@ function workspace() {
     const root = roots.find(item => item.label === label.value);
     byId("stats").textContent = root ? t("stats",{files:root.files.toLocaleString(locale),units:root.units.toLocaleString(locale)}) : t("empty");
     byId("stats").title = root?.root || "";
-    byId("refresh").disabled = !root;
+    byId("manage").disabled = byId("refresh").disabled = !root;
+    if (byId("recentDb").options.length) byId("recentDb").options[0].textContent = t("recentDb");
     other.replaceChildren(...roots.filter(item => item !== root).map(item => new Option(item.label)));
     byId("intro").textContent = root ? t("start") : t("intro");
     byId("tip").textContent = root ? t("tip") : t("guide");
@@ -219,6 +220,7 @@ function show(data) {
     byId("workspace").textContent = byId("workspace").title = data.database;
     const previous = data.selected || label.value;
     roots = data.labels;
+    loadWorkspace(data);
     label.replaceChildren(...roots.map(item => new Option(item.label)));
     if (roots.some(item => item.label === previous)) label.value = previous;
     recent(data.history);
@@ -245,6 +247,7 @@ function selectMatch(id) {
         if (row.kind === "function") {
             Object.assign(found.graph, {focus:id, name:row.name, outgoing:found.graph.byDefinition[id] || []});
             graph(found.graph);
+            levels(!byId("tree").hidden);
         }
     }
     return preview(id);
@@ -266,6 +269,13 @@ async function search() {
         .finally(() => {if (current === requestId) searching = false;});
     if (current !== requestId) return;
     found = data;
+    rememberView();
+    partners.clear();
+    lookups.clear();
+    levels(false);
+    canvas.style.width = "";
+    canvas.style.zoom = scale = 1;
+    byId("zoomReset").textContent = "100%";
     recent(data.history);
     byId("welcome").hidden = true;
     byId("results").hidden = false;
@@ -318,6 +328,11 @@ function graph(data, page = 0) {
             const symbol = button(focus && found.count > 1 ? signature(row) : name, focus ? () => preview(id) : () => jump(name), "symbol");
             symbol.title = focus ? signature(row) : t("jump",{name});
             symbol.setAttribute("aria-label", symbol.title);
+            if (!focus) {
+                const reveal = () => tooltip(symbol,name);
+                symbol.addEventListener("pointerenter",reveal,{once:true});
+                symbol.addEventListener("focus",reveal,{once:true});
+            }
             symbol.disabled = focus && !row;
             const badge = el("span","f","badge");
             badge.setAttribute("aria-hidden","true");
@@ -351,6 +366,7 @@ function draw() {
     const canvas = byId("canvas").getBoundingClientRect();
     if (!canvas.width) return;
     const svg = byId("edges");
+    svg.setAttribute("viewBox","0 0 "+canvas.width+" "+canvas.height);
     svg.replaceChildren();
     const center = document.querySelector("#focus .node").getBoundingClientRect();
     for (const node of document.querySelectorAll("#incoming .node,#outgoing .node")) {
@@ -362,6 +378,7 @@ function draw() {
         const curve = document.createElementNS(svg.namespaceURI,"path");
         curve.setAttribute("d","M"+start+" "+from+" C"+mid+" "+from+" "+mid+" "+to+" "+(end-2)+" "+to+" m-6 -4 l6 4 -6 4");
         curve.classList.add("connected");
+        curve.classList.toggle("route",!!node.querySelector(".location.active"));
         svg.append(curve);
     }
 }
@@ -396,13 +413,21 @@ function highlight(block, line, comment) {
             if (/^\s*\(/.test(line.slice(tokens.lastIndex))) kind = "function";
             else if (/^[AFIETUS][A-Z]|^(?:u?int(?:8|16|32|64)|size_t)$/.test(value) || line.startsWith("::", tokens.lastIndex)) kind = "type";
         } else if (value.trim()) kind = "punct";
-        block.append(kind ? el("span", value, kind) : document.createTextNode(value));
+        const target = query.value.trim().split(/::|->|\./).pop();
+        if (kind === "function") {
+            const link = button(value, () => jump(value), "function");
+            link.title = t("hintSymbol");
+            link.classList.toggle("match", value === target);
+            block.append(link);
+        } else if (value === target && value.trim()) block.append(el("mark",value,"match"));
+        else block.append(kind ? el("span", value, kind) : document.createTextNode(value));
         if (value.startsWith("/*") && !value.slice(2).endsWith("*/")) return true;
     }
     return false;
 }
 
-async function preview(id) {
+async function preview(id, context = 12) {
+    excerptSize = context;
     const current = ++previewId;
     const row = found.rows[id], code = byId("code");
     selected = id;
@@ -416,9 +441,11 @@ async function preview(id) {
     byId("path").textContent = byId("path").title = row?.path || "";
     byId("copy").disabled = !row;
     byId("open").disabled = true;
+    byId("copyCode").disabled = byId("pair").disabled = byId("more").disabled = true;
+    requestAnimationFrame(draw);
     code.replaceChildren();
     if (!row) {code.textContent = t("noSource");return;}
-    const result = await api("preview",{generation:found.generation,id}).catch(reason => ({error:reason}));
+    const result = await api("preview",{generation:found.generation,id,context}).catch(reason => ({error:reason}));
     if (current !== previewId) return;
     if (result.error) {
         sourceError = result.error;
@@ -426,7 +453,9 @@ async function preview(id) {
         if (sourceError.message === "changedFile") code.append(button(t("rebuild"), () => index("refresh")));
         return;
     }
-    byId("open").disabled = false;
+    byId("open").disabled = byId("copyCode").disabled = byId("pair").disabled = false;
+    byId("more").disabled = context >= 600;
+    code.dataset.source = result.source.replace(/^[> ] +\d+  /gm,"");
     let comment = false;
     for (const line of result.source.split("\r\n")) {
         const match = line.match(/^([> ]) +(\d+)  (.*)$/);
@@ -560,5 +589,6 @@ document.onkeydown = event => {
         query.select();
     }
 };
+/*EXPLORER*/
 paintLanguage();
 api("init").then(data => {show(data);heartbeat();});

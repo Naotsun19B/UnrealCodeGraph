@@ -92,7 +92,8 @@ fn serve(
                 .replace("__THEME__", session.theme())
                 .replace("/*MESSAGES*/", include_str!("messages.json"))
                 .replace("/*STYLE*/", include_str!("style.css"))
-                .replace("/*APP*/", include_str!("app.js")),
+                .replace("/*APP*/", include_str!("app.js"))
+                .replace("/*EXPLORER*/", include_str!("explorer.js")),
         ),
         Ok(Some(command)) => {
             session.last = Instant::now();
@@ -184,7 +185,11 @@ mod tests {
             assert_eq!(placeholders("en"), placeholders("ja"), "{key}");
         }
         let keys = regex::Regex::new(r#"(?:data-(?:text|placeholder|aria)=|\bt\()"(\w+)""#)?;
-        for source in [include_str!("index.html"), include_str!("app.js")] {
+        for source in [
+            include_str!("index.html"),
+            include_str!("app.js"),
+            include_str!("explorer.js"),
+        ] {
             for key in keys.captures_iter(source) {
                 assert!(catalog.get(&key[1]).is_some(), "missing {}", &key[1]);
             }

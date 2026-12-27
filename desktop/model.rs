@@ -7,16 +7,16 @@ use std::sync::mpsc::Sender;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use ucg::index::{self, Scope, maintenance};
+use ucg::index::{self, Scope};
 
 /// Context lines on each side of a match.
 const CONTEXT: usize = 12;
 
+/// Maximum extra context per side, independent of browser input.
+const MAX_CONTEXT: usize = 600;
+
 /// UI operations never accept compiler options or execute project code.
 pub(super) enum Action {
-    /// Load known roots.
-    Open,
-
     /// Index a new source or refresh its existing label.
     Index(String, PathBuf, Option<String>),
 
@@ -33,7 +33,7 @@ pub(super) enum Update {
     Progress(Value),
 
     /// Available roots and optional selection.
-    Roots(Vec<Value>, String),
+    Roots(String),
 
     /// Search summary with original evidence.
     Matches(Value, Vec<Value>),
@@ -50,8 +50,6 @@ pub(super) fn run(
     updates: &Sender<Update>,
 ) -> Result<Update> {
     let selected = match action {
-        Action::Open if !database.exists() => return Ok(Update::Roots(Vec::new(), String::new())),
-        Action::Open => String::new(),
         Action::Index(label, source, engine) => {
             ensure!(!label.is_empty(), "needLabel");
             index::refresh_with(
@@ -103,14 +101,7 @@ pub(super) fn run(
             return Ok(Update::Matches(status, matches));
         }
     };
-    let list = maintenance::list(database)?;
-    Ok(Update::Roots(
-        list["labels"]
-            .as_array()
-            .context("invalid label list")?
-            .clone(),
-        selected,
-    ))
+    Ok(Update::Roots(selected))
 }
 
 /// Extract the bounded match list without treating missing data as a negative result.
@@ -123,6 +114,12 @@ fn rows(lookup: &Value) -> Result<Vec<Value>> {
 
 /// Show only the exact indexed file version and keep original line numbers.
 pub(super) fn preview(fact: &Value) -> Result<String> {
+    excerpt(fact, CONTEXT)
+}
+
+/// Limit reads to a verified snapshot, including expanded excerpts and counterpart files.
+pub(super) fn excerpt(fact: &Value, context: usize) -> Result<String> {
+    let context = context.clamp(CONTEXT, MAX_CONTEXT);
     let path = fact["path"].as_str().context("missing path")?;
     let line = fact["line"].as_u64().context("missing line")? as usize;
     let source = std::fs::read_to_string(path)?;
@@ -130,13 +127,13 @@ pub(super) fn preview(fact: &Value) -> Result<String> {
         fact["hash"] == blake3::hash(source.as_bytes()).to_hex().as_str(),
         "changedFile"
     );
-    let start = line.saturating_sub(CONTEXT + 1);
+    let start = line.saturating_sub(context + 1);
     let mut display = String::new();
     for (offset, text) in source
         .lines()
         .enumerate()
         .skip(start)
-        .take(line + CONTEXT - start)
+        .take(line + context - start)
     {
         let marker = if offset + 1 == line { ">" } else { " " };
         display.push_str(&format!("{marker} {:5}  {text}\r\n", offset + 1));

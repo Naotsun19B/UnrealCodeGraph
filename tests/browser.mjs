@@ -1,7 +1,8 @@
 // Exercise the actual loopback server in a disposable Chrome profile. Node 22+.
 import assert from "node:assert/strict";
 import {spawn, execFileSync} from "node:child_process";
-import {mkdtempSync, writeFileSync, readFileSync, rmSync} from "node:fs";
+import {mkdtempSync, writeFileSync, readFileSync} from "node:fs";
+import {rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {once} from "node:events";
@@ -79,7 +80,14 @@ try {
     await evaluate('byId("exit").click()');
     console.log("Browser regression checks passed");
 } finally {
+    if (socket?.readyState === WebSocket.OPEN) {
+        // Let Chrome stop its storage processes before removing the temporary profile.
+        const closed = once(socket,"close",{signal:AbortSignal.timeout(5000)});
+        socket.send(JSON.stringify({id:0,method:"Browser.close"}));
+        await closed.catch(() => socket.close());
+    }
     socket?.close();
+    await delay(500);
     for (const child of children) {
         if (child.exitCode === null && child.pid) {
             const exit = once(child,"exit");
@@ -87,5 +95,5 @@ try {
             await exit;
         }
     }
-    rmSync(folder,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+    await rm(folder,{recursive:true,force:true,maxRetries:10,retryDelay:200});
 }

@@ -347,6 +347,13 @@ pub fn refresh_with(
             params![label, SYNTAX_REVISION],
         )?;
     }
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS refresh_times(label TEXT PRIMARY KEY, checked INTEGER NOT NULL)"
+    )?;
+    transaction.execute(
+        "INSERT OR REPLACE INTO refresh_times VALUES(?,unixepoch())",
+        [label],
+    )?;
     report("suffixes", paths.len(), paths.len())?;
     index_suffixes(&transaction)?;
     report("commit", paths.len(), paths.len())?;

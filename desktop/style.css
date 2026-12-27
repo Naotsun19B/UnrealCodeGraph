@@ -283,3 +283,24 @@ button:enabled:active { translate:0 var(--line) }
 #list .entry { white-space:normal; overflow-wrap:anywhere }
 #notice button,#code button { margin-left:var(--s12) }
 #tip { max-width:52em; margin:var(--s16) auto; line-height:1.7 }
+.tools,.fileTools { display:flex; gap:var(--s4); align-items:center; flex-wrap:wrap }
+.fileTools { padding:var(--s4) var(--s12) }
+#path { flex:1; min-width:10em; padding:var(--s4) }
+.tools button,header button { font:var(--meta); padding:var(--s4) var(--s8) }
+#map .sectionTitle { flex-wrap:wrap }
+#map .tools button { margin:0 }
+#warning { flex:1; min-width:10em }
+#graph { max-height:55vh; cursor:grab }
+#graph:active { cursor:grabbing }
+#edges .route { stroke-width:3; stroke-opacity:1 }
+#tree { padding:var(--s12); overflow:auto; max-height:35vh }
+#tree small { display:block }
+#tree button { padding:var(--s4) var(--s8) }
+#tree ul { list-style:none; padding-left:var(--s16) }
+#code .function { padding:0; min-height:0; min-width:0; border:0; font:inherit; background:none; color:var(--function); vertical-align:baseline }
+#code .function:hover { text-decoration:underline }
+#code .match { color:var(--text-primary); background:var(--bg-selected-neutral); text-decoration:underline }
+#details { white-space:pre-wrap; overflow-wrap:anywhere }
+#managed { overflow-wrap:anywhere }
+#recentDb { width:100%; font:var(--meta) }
+@media(max-width:950px) {header {flex-wrap:wrap} #warning {flex-basis:100%}}
