@@ -18,6 +18,7 @@
 <style>/*STYLE*/</style>
 </head>
 <body>
+<button id="skip" data-text="skip"></button>
 <aside>
   <div class="brand"><svg width="32" height="34" viewBox="0 0 32 34" fill="none"><path d="M7 8v17l18-8V6M7 8l18 9" stroke="currentColor" stroke-width="2.6"/><circle cx="7" cy="8" r="5" fill="currentColor"/><circle cx="7" cy="25" r="5" fill="currentColor"/><circle cx="25" cy="17" r="5" fill="currentColor"/><circle cx="25" cy="5" r="3.5" fill="currentColor"/></svg>UnrealCodeGraph</div>
   <div class="caption"><span data-text="workspace"></span> <button id="db" class="plain" data-text="db"></button></div>
@@ -39,46 +40,49 @@
 </aside>
 <main>
   <header><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
-  <form id="search">
-    <div class="bar"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><input id="query" data-placeholder="query" autocomplete="off" required data-aria="symbol"><kbd>Ctrl K</kbd><button class="primary" data-text="search"></button></div>
-    <nav><div id="modes"></div><select data-aria="other" id="other" hidden></select><span id="status" role="status"></span></nav>
+  <form id="search" role="search" data-aria="symbol">
+    <div class="bar"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+      <input id="query" aria-keyshortcuts="Control+k" data-placeholder="query" autocomplete="off" required data-aria="symbol">
+      <button type="button" class="plain" id="clearQuery" data-aria="clearQuery" hidden>×</button>
+      <kbd>Ctrl K</kbd><button class="primary" data-text="search"></button></div>
+    <nav data-aria="modes"><div id="modes"></div><select data-aria="other" id="other" hidden></select><span id="status" role="status"></span></nav>
   </form>
   <div id="notice" role="alert" hidden></div>
   <section id="welcome"><div class="motif">⑂</div><h2 id="intro"></h2><p id="tip"></p><div id="samples"></div></section>
   <div id="results" hidden>
     <section id="map">
-      <div class="sectionTitle"><b data-text="graph"></b><small id="warning"></small><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" data-text="fold"></button></div>
-      <div id="graph"><div id="canvas"><svg id="edges"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
+      <div class="sectionTitle"><h2 data-text="graph"></h2><small id="warning"></small><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" aria-expanded="true" aria-controls="graph" data-text="fold"></button></div>
+      <div id="graph"><div id="canvas"><svg id="edges" aria-hidden="true"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
     </section>
     <div id="split">
-      <section class="matches"><div class="sectionTitle"><b data-text="results"></b><small id="count"></small></div><div id="list"></div></section>
+      <section class="matches"><div class="sectionTitle"><h2 data-text="results"></h2><small id="count"></small></div><div id="list"></div></section>
       <section id="preview">
-        <div class="sectionTitle"><b id="file"></b><button id="copy" class="plain" data-text="copy"></button><button id="open" data-text="open"></button></div>
-        <div id="path"></div><pre id="code"></pre>
+        <div class="sectionTitle"><h2 id="file"></h2><button id="copy" class="plain" data-text="copy"></button><button id="open" data-text="open"></button></div>
+        <div id="path"></div><pre id="code" tabindex="0" role="region" aria-labelledby="file"></pre>
       </section>
     </div>
   </div>
 </main>
-<dialog id="dialog">
+<dialog id="dialog" aria-labelledby="createTitle">
 <form id="create">
-  <h2 data-text="create"></h2>
+  <h2 id="createTitle" data-text="create"></h2>
   <label for="source" data-text="source"></label>
   <div class="pair"><input id="source" data-placeholder="folder" required><button type="button" id="pick" data-text="browse"></button></div>
   <label for="newLabel" data-text="label"></label><input id="newLabel" data-placeholder="example" required>
   <div class="pair"><button type="button" id="back" data-text="cancel"></button><button class="primary" data-text="build"></button></div>
 </form>
 </dialog>
-<dialog id="blueprint">
-  <div class="pair"><h2 data-text="nodeTitle"></h2><button id="dismiss" data-text="close"></button></div>
+<dialog id="blueprint" aria-labelledby="assetTitle">
+  <div class="pair"><h2 id="assetTitle" data-text="nodeTitle"></h2><button id="dismiss" data-text="close"></button></div>
   <form id="inspect">
     <label for="assetPath" data-text="uncooked"></label>
-    <div class="pair"><input required id="assetPath" data-placeholder="paste"><button type="button" id="browse" data-text="browse"></button><button class="primary" data-text="inspect"></button></div>
+    <div class="pair"><input autofocus required id="assetPath" data-placeholder="paste"><button type="button" id="browse" data-text="browse"></button><button class="primary" data-text="inspect"></button></div>
   </form>
   <p id="summary" role="status"></p>
-  <input id="filter" data-placeholder="filter" data-aria="filter" hidden>
+  <input id="filter" data-aria="filter" data-placeholder="filter" hidden>
   <div id="nodes"></div>
 </dialog>
-<dialog id="busy"><h2 data-text="indexing"></h2><progress></progress><p id="progress"></p><button id="cancel" data-text="stop"></button></dialog>
+<dialog id="busy" aria-labelledby="busyTitle"><h2 id="busyTitle" data-text="indexing"></h2><progress aria-labelledby="busyTitle"></progress><p id="progress" role="status"></p><button id="cancel" data-text="stop"></button></dialog>
 <script type="application/json" id="messages">/*MESSAGES*/</script>
 <script>/*APP*/</script>
 </body></html>

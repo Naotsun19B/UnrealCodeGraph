@@ -103,6 +103,25 @@ async function api(op, args = {}) {
     if (data.error) throw Object.assign(Error(data.error), {operation:op});
     return data;
 }
+function updateQuery() {
+    byId("clearQuery").hidden = !query.value;
+    if (!query.value) resetView();
+}
+
+function clearQuery() {
+    query.setCustomValidity("");
+    query.value = "";
+    updateQuery();
+    query.focus();
+}
+
+byId("skip").onclick = () => query.focus();
+byId("clearQuery").onclick = clearQuery;
+query.addEventListener("input", updateQuery);
+query.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.isComposing && query.value) clearQuery();
+});
+
 function recent(items) {
     entries = items;
     if (!items.length) {
@@ -116,6 +135,7 @@ function recent(items) {
             other.value = entry.other;
             query.setCustomValidity("");
             query.value = entry.name;
+            query.focus();
             choose(entry.mode);
             search();
         }, "recent");
@@ -188,12 +208,18 @@ async function jump(name) {
     if (document.activeElement === document.body) query.focus();
 }
 async function search() {
+    byId("clearQuery").hidden = !query.value;
     const current = ++requestId;
     error("");
     searching = true;
+    byId("results").hidden = true;
     byId("status").textContent = t("searching");
     const data = await api("search", {name:query.value.trim(),label:label.value,mode,other:other.value})
-        .catch(reason => {if (current === requestId) byId("status").textContent = ""; throw reason;})
+        .catch(reason => {
+            if (current !== requestId) return;
+            resetView();
+            throw reason;
+        })
         .finally(() => {if (current === requestId) searching = false;});
     if (current !== requestId) return;
     found = data;
@@ -214,7 +240,9 @@ async function search() {
 }
 function describeMatches(data) {
     if (!data.count) byId("list").replaceChildren(el("p", t("noMatches"), "empty"));
-    byId("status").textContent = statusText(data.status);
+    const status = byId("status");
+    status.textContent = statusText(data.status);
+    status.prepend(el("span", t("matchesFound",{count:data.count}) + " · ", "srOnly"));
     byId("count").textContent = t("count", {count:data.count});
 }
 function graph(data, page = 0) {
@@ -228,6 +256,7 @@ function graph(data, page = 0) {
     byId("prev").onclick = () => graph(data, page - 1);
     byId("next").onclick = () => graph(data, page + 1);
     byId("graph").scrollTop = 0;
+    centerGraph();
     byId("warning").textContent = t("warning") + (data.limited || found.status.kind === "truncated" ? t("limited") : "");
     for (const key of ["incoming","focus","outgoing"]) {
         const title = t(key);
@@ -243,6 +272,7 @@ function graph(data, page = 0) {
             const focus = key === "focus";
             const symbol = button(name, focus ? () => preview(id) : () => jump(name), "symbol");
             symbol.title = focus ? name : t("jump",{name});
+            symbol.setAttribute("aria-label", symbol.title);
             symbol.disabled = focus && !row;
             const badge = el("span","f","badge");
             badge.setAttribute("aria-hidden","true");
@@ -250,10 +280,12 @@ function graph(data, page = 0) {
             const location = row ? row.path.split(/[\\/]/).pop() + ":" + row.line : "";
             const meta = button(title + (location ? " · " + location : ""), () => preview(id), "location");
             meta.title = row ? t("previewLocation",{location}) : title;
+            meta.setAttribute("aria-label", title + " · " + name + (row ? " · " + meta.title : ""));
             meta.disabled = !row;
             if (row) {
                 meta.dataset.id = id;
                 meta.classList.toggle("active", id === selected);
+                meta.setAttribute("aria-current", String(id === selected));
             }
             node.append(symbol,meta);
             container.append(node);
@@ -261,6 +293,15 @@ function graph(data, page = 0) {
     }
     requestAnimationFrame(draw);
 }
+// Reveal the selected column on narrow screens without scrolling the page or stealing focus.
+function centerGraph() {
+    const graph = byId("graph");
+    if (!graph.contains(document.activeElement)) {
+        graph.scrollLeft = (graph.scrollWidth - graph.clientWidth) / 2;
+    }
+}
+new ResizeObserver(centerGraph).observe(byId("graph"));
+
 function draw() {
     const canvas = byId("canvas").getBoundingClientRect();
     if (!canvas.width) return;
@@ -321,9 +362,13 @@ async function preview(id) {
     const row = found.rows[id], code = byId("code");
     selected = id;
     sourceError = null;
-    document.querySelectorAll("[data-id]").forEach(item => item.classList.toggle("active", Number(item.dataset.id) === id));
+    document.querySelectorAll("[data-id]").forEach(item => {
+        const active = Number(item.dataset.id) === id;
+        item.classList.toggle("active", active);
+        item.setAttribute("aria-current", String(active));
+    });
     byId("file").textContent = row ? row.path.split("/").pop() + "  ·  L" + row.line : t("file");
-    byId("path").textContent = row?.path || "";
+    byId("path").textContent = byId("path").title = row?.path || "";
     byId("copy").disabled = !row;
     byId("open").disabled = true;
     code.replaceChildren();
@@ -447,6 +492,7 @@ byId("cancel").onclick = async () => show(await api("cancel"));
 byId("fold").onclick = () => {
     const graph = byId("graph");
     graph.hidden = !graph.hidden;
+    byId("fold").setAttribute("aria-expanded", String(!graph.hidden));
     byId("fold").textContent = graph.hidden ? t("expand") : t("fold");
 };
 byId("exit").onclick = async () => {
@@ -458,7 +504,7 @@ byId("exit").onclick = async () => {
 document.onpointerdown = () => document.body.classList.add("pointer");
 document.onkeydown = event => {
     document.body.classList.remove("pointer");
-    if (event.ctrlKey && event.key.toLowerCase() === "k") {
+    if (event.ctrlKey && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         query.focus();
         query.select();
