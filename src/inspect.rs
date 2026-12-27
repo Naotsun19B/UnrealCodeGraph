@@ -177,9 +177,9 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
     let mut results = Vec::new();
     for item in items {
         let scope = if item.is_call_search {
-            Scope::Calls
+            Scope::GraphCalls
         } else {
-            Scope::Declarations
+            Scope::GraphDeclarations
         };
         // Member calls are stored as written, often without a type qualifier.
         let name = if item.is_call_search {
@@ -255,6 +255,36 @@ mod tests {
         .map(String::from);
         assert_eq!(common_root(&files), Some("D:/projects/shared/"));
         assert_eq!(common_root(&files[..1]), None);
+    }
+
+    /// Limit broad matches without mistaking a sample for complete coverage.
+    #[test]
+    fn bounds_declarations_and_calls_without_losing_truncation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("common.cpp");
+        let database = directory.path().join("test.db");
+        let source = (0..12)
+            .map(|index| {
+                format!("namespace Part{index} {{ void Run(); void Test(){{ Run(); }} }}\n")
+            })
+            .collect::<String>();
+        std::fs::write(&path, source)?;
+        index::refresh(&database, "demo", &path, None)?;
+        let connection = index::reader(&database)?;
+        let items = [false, true].map(|is_call_search| Item {
+            name: "Run".into(),
+            label: "demo".into(),
+            against: None,
+            is_call_search,
+        });
+        let output = batch(&connection, &items, true)?;
+        for position in 0..2 {
+            let result = &output["results"][position];
+            assert_eq!(result["status"], "truncated");
+            assert_eq!(result["fallback"], true);
+            assert_eq!(result["matches"].as_array().unwrap().len(), 8);
+        }
+        Ok(())
     }
 
     /// Compact evidence must keep both overloads and never read changed source into replies.

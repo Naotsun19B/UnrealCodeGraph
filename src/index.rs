@@ -444,6 +444,17 @@ pub fn lookup_scope(
     if is_truncated {
         matches.truncate(MATCH_LIMIT);
     }
+    // Order the bounded sample locally. Sorting the full join can read thousands of
+    // unrelated call-site pages before showing the first declaration of a common name.
+    if matches!(scope, Scope::GraphDeclarations | Scope::GraphCalls) {
+        matches.sort_by(|left, right| {
+            left["origin"]
+                .as_str()
+                .cmp(&right["origin"].as_str())
+                .then_with(|| left["path"].as_str().cmp(&right["path"].as_str()))
+                .then_with(|| left["start"].as_u64().cmp(&right["start"].as_u64()))
+        });
+    }
     crate::unit::evidence::annotate(connection, &mut matches)?;
     let status = if is_truncated {
         "truncated"

@@ -29,8 +29,14 @@ async function until(test) {
 
 let socket;
 try {
-    writeFileSync(source, "#define INC(x) x + 1\nvoid Run(int){First();} void Run(float){Second();}\nint value=INC(1);\n");
+    writeFileSync(source, "#define INC(x) x + 1\nvoid First(){} void Second(){}\n"+
+        "void Run(int){First();} void Run(float){Second();}\nint value=INC(1);\n"+
+        "void IntegerCaller(){Run(1);} void FloatCaller(){Run(1.f);}\n");
+    const alternate = join(folder,"Alternate.cpp");
+    writeFileSync(alternate, "void Run(int){Other();}\n");
+    execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Other",alternate]);
     execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Demo",source]);
+    execFileSync(join(bin,"ucg.exe"), ["--db",db,"analyze","Demo",source]);
     const gui = launch(join(bin,"ucg-desktop.exe"), ["--db",db,"--no-browser"],
         {env:{...process.env,USERPROFILE:folder}});
     const address = String((await once(gui.stdout,"data"))[0]).trim();
@@ -64,7 +70,10 @@ try {
     }
     await command("Page.navigate",{url:address});
     await until(() => evaluate('typeof initialized !== "undefined" && initialized'));
-    await evaluate('query.value="Run";search()');
+    console.log("Initial device pixel ratio",await evaluate("window.devicePixelRatio"));
+    const initialTree = await command("Accessibility.getFullAXTree");
+    assert(initialTree.nodes.some(node=>node.role.value==="button" && node.name?.value));
+    await evaluate('label.value="Demo";query.value="Run";search()');
     assert.equal(await evaluate("found.count"),2);
     for (const id of [0,1]) {
         await evaluate("selectMatch("+id+")");
@@ -72,6 +81,9 @@ try {
         assert.match(title,/Run\((int|float)\)/);
         assert.equal(count,1);
         assert(callee.includes(title.includes("(int)") ? "First" : "Second"));
+        const callers = await evaluate('Array.from(byId("incoming").querySelectorAll(".symbol"),node=>node.textContent)');
+        assert.equal(callers.length,1);
+        assert(callers[0].includes(title.includes("(int)") ? "IntegerCaller" : "FloatCaller"));
     }
     await evaluate('byId("macroView").click()');
     await until(() => evaluate('sides.innerText.includes("1 + 1")'));
@@ -80,6 +92,26 @@ try {
     assert(await evaluate('byId("results").hidden && !found'));
     await evaluate('byId("clearQuery").click();language.value="ja";language.onchange()');
     assert(await evaluate('!query.value && entries.length===1 && document.documentElement.lang==="ja"'));
+    await evaluate('jump("Run")');
+    await evaluate('byId("zoomIn").click()');
+    assert(await evaluate('scale>1'));
+    await evaluate('byId("fit").click();byId("levels").click();byId("tree").querySelector("li button").click()');
+    await until(() => evaluate('!!byId("tree").querySelector("li ul")'));
+    await evaluate('byId("levels").click();choose("compare");other.value="Other";search()');
+    await evaluate('byId("comparison").click()');
+    await until(() => evaluate('!!sides.querySelector(".difference")'));
+    assert(await evaluate('sides.querySelectorAll("pre")[0].childElementCount===sides.querySelectorAll("pre")[1].childElementCount'));
+    await evaluate('modal.close();choose("declarations");search()');
+    // Use a fabricated reference so CI never requires a proprietary asset.
+    await evaluate('inspectedAsset={file:"Example",nodes:[{function:"Run",node:"SampleCall",export:1}]};search()');
+    assert(await evaluate('byId("incoming").innerText.includes("SampleCall")'));
+    for (const factor of [1.25,1.5,2]) {
+        await command("Emulation.setDeviceMetricsOverride",{width:1920/factor,height:1080/factor,deviceScaleFactor:factor,mobile:false});
+        assert(await evaluate('document.documentElement.scrollWidth===document.documentElement.clientWidth'));
+    }
+    await command("Emulation.clearDeviceMetricsOverride");
+    const tree = await command("Accessibility.getFullAXTree");
+    assert(tree.nodes.some(node=>node.role.value==="separator" && node.name?.value==="グラフの高さ"));
     await evaluate('byId("exit").click()');
     console.log("Browser regression checks passed");
 } finally {
