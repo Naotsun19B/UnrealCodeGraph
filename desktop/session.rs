@@ -205,6 +205,15 @@ impl Session {
         let label = text("label");
         match operation {
             "init" => self.roots(""),
+            "sample" => {
+                let executable = std::env::current_exe()?;
+                let sample = executable
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|root| root.join("examples/Movement.cpp"))
+                    .filter(|path| path.is_file());
+                Ok(json!({"path":sample}))
+            }
             "close" => {
                 self.closed = true;
                 Ok(json!({}))
@@ -325,7 +334,7 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
     let symbol = name.rsplit("::").next().unwrap_or(name);
     let lookup = index::lookup_scope(&snapshot, label, symbol, Scope::GraphCalls)?;
     let mut incoming = Vec::new();
-    let mut outgoing = Vec::new();
+    let mut by_definition = json!({});
     let mut limited = lookup["status"] == "truncated";
     let definitions = rows.clone();
     for fact in lookup["matches"].as_array().context("call sites")? {
@@ -347,14 +356,34 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
     } else {
         "path=?2"
     };
-    let mut statement=snapshot.prepare(&format!("SELECT name,data FROM facts WHERE label=?1 AND {key} AND kind='call' AND json_extract(data,'$.caller')=?3 LIMIT 9"))?;
-    let mut visited = std::collections::BTreeSet::new();
-    for definition in definitions.iter().filter(|row| row["definition"] == true) {
-        let field = |key: &str| definition[key].as_str().unwrap_or_default();
-        if !visited.insert((field("origin"), field("path"), field("name"))) {
+    // A caller name alone cannot separate overloads. The next definition in the same
+    // file bounds this one even when that definition fell outside the result limit.
+    let mut statement = snapshot.prepare(&format!(
+        "SELECT name,data FROM facts WHERE label=?1 AND {key} AND kind='call'
+         AND json_extract(data,'$.caller')=?3 AND json_extract(data,'$.start')>=?4
+         AND json_extract(data,'$.start') < COALESCE((
+             SELECT min(json_extract(data,'$.start')) FROM facts
+             WHERE label=?1 AND {key} AND kind='function' AND name=?3
+             AND json_extract(data,'$.definition')=1 AND json_extract(data,'$.start')>?4
+         ),9223372036854775807) ORDER BY rowid LIMIT 9"
+    ))?;
+    let focus = definitions
+        .iter()
+        .position(|row| row["definition"] == true)
+        .or_else(|| definitions.iter().position(|row| row["kind"] == "function"))
+        .context("function")?;
+    for (position, definition) in definitions.iter().enumerate() {
+        if definition["definition"] != true || definition["stale"] == true {
             continue;
         }
-        let mut calls = statement.query([field("origin"), field("path"), field("name")])?;
+        let field = |key: &str| definition[key].as_str().unwrap_or_default();
+        let mut calls = statement.query(rusqlite::params![
+            field("origin"),
+            field("path"),
+            field("name"),
+            definition["start"].as_i64()
+        ])?;
+        let mut outgoing = Vec::new();
         while let Some(call) = calls.next()? {
             if outgoing.len() == 8 {
                 limited = true;
@@ -369,8 +398,16 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
             outgoing.push(rows.len());
             rows.push(fact);
         }
+        by_definition[position.to_string()] = json!(outgoing);
     }
-    Ok(json!({"name":name,"incoming":incoming,"outgoing":outgoing,"limited":limited}))
+    let outgoing = by_definition[focus.to_string()]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    Ok(
+        json!({"name":definitions[focus]["name"],"focus":focus,"incoming":incoming,
+        "outgoing":outgoing,"byDefinition":by_definition,"limited":limited}),
+    )
 }
 
 /// Locate only known installations. Never run a program specified by the page or the index.
@@ -513,6 +550,35 @@ mod tests {
                 .is_err()
         );
         assert_eq!(session().language(), "en");
+        Ok(())
+    }
+
+    /// Same-line definitions must not share outgoing calls.
+    #[test]
+    fn separates_overloaded_bodies() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("actions.cpp");
+        std::fs::write(
+            &source,
+            "void Run(int){First();} void Run(float){Second();}",
+        )?;
+        let mut session = Session::new(directory.path().join("game.db"), directory.path().into());
+        session.execute(Action::Index("demo".into(), source, None))?;
+        let result = session.handle(&json!({
+            "op":"search","name":"Run","label":"demo","mode":"declarations"
+        }))?;
+        assert_eq!(result["count"], 2);
+        for position in 0..2 {
+            let links = &result["graph"]["byDefinition"][position.to_string()];
+            assert_eq!(links.as_array().context("links")?.len(), 1);
+            let target = links[0].as_u64().context("target")? as usize;
+            let expected = if result["rows"][position]["parameters"] == "(int)" {
+                "First"
+            } else {
+                "Second"
+            };
+            assert_eq!(result["rows"][target]["name"], expected);
+        }
         Ok(())
     }
 

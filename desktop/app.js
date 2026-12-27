@@ -35,6 +35,10 @@ function paintLanguage() {
     if (!initialized) byId("intro").textContent = t("loading");
     byId("fold").textContent = t(byId("graph").hidden ? "expand" : "fold");
     if (found) {
+        for (const entry of document.querySelectorAll("#list .entry")) {
+            const row = found.rows[entry.dataset.id];
+            if (row.kind === "function") entry.firstElementChild.textContent = t(row.definition ? "definition" : "decl");
+        }
         describeMatches(found);
         if (found.graph) graph(found.graph, graphPage);
         if (!found.rows[selected]) {
@@ -92,7 +96,13 @@ function button(text, action, className) {
 function error(reason) {
     lastError = reason;
     byId("notice").hidden = !reason;
-    byId("notice").textContent = reason ? describe(reason) : "";
+    const notice = byId("notice");
+    notice.textContent = reason ? describe(reason) : "";
+    if (reason?.operation === "search" && query.value.trim()) {
+        notice.append(button(t("retry"), search));
+    } else if (reason && reason.operation !== "blueprint" && !reason.operation) {
+        notice.append(button(t("add"), () => byId("add").click()));
+    }
 }
 window.onunhandledrejection = event => error(event.reason);
 async function api(op, args = {}) {
@@ -105,7 +115,8 @@ async function api(op, args = {}) {
 }
 function updateQuery() {
     byId("clearQuery").hidden = !query.value;
-    if (!query.value) resetView();
+    resetView();
+    if (query.value.trim()) byId("status").textContent = t("pending");
 }
 
 function clearQuery() {
@@ -178,10 +189,23 @@ function workspace() {
     byId("refresh").disabled = !root;
     other.replaceChildren(...roots.filter(item => item !== root).map(item => new Option(item.label)));
     byId("intro").textContent = root ? t("start") : t("intro");
-    byId("tip").textContent = root ? t("tip") : t("addTip");
+    byId("tip").textContent = root ? t("tip") : t("guide");
     byId("samples").replaceChildren(...(root ? ["BeginPlay","Tick","SButton::FArguments::Text"].map(name =>
-        button(name, () => jump(name))) : [button(t("add"), () => byId("add").click(), "primary")]));
+        button(name, () => jump(name))) : [button(t("add"), () => byId("add").click(), "primary"), button(t("sample"), trySample)]));
 }
+let sampleLabel;
+async function trySample() {
+    const result = await api("sample");
+    if (!result.path) {
+        byId("add").click();
+        return;
+    }
+    sampleLabel = "Movement";
+    byId("newLabel").value = sampleLabel;
+    byId("source").value = result.path;
+    await index("index");
+}
+
 function show(data) {
     if (data.progress != null) {
         if (!byId("busy").open) byId("busy").showModal();
@@ -199,6 +223,8 @@ function show(data) {
     if (roots.some(item => item.label === previous)) label.value = previous;
     recent(data.history);
     reset();
+    if (sampleLabel && label.value === sampleLabel) jump("SimulateMovement");
+    sampleLabel = null;
 }
 async function jump(name) {
     query.setCustomValidity("");
@@ -207,6 +233,23 @@ async function jump(name) {
     await search();
     if (document.activeElement === document.body) query.focus();
 }
+function signature(row) {
+    if (row.kind !== "function") return row.name;
+    return [row.return, row.name + (row.parameters || ""), row.qualifiers].filter(Boolean).join(" ");
+}
+
+function selectMatch(id) {
+    const row = found.rows[id];
+    if (found.graph) {
+        byId("map").hidden = row.kind !== "function";
+        if (row.kind === "function") {
+            Object.assign(found.graph, {focus:id, name:row.name, outgoing:found.graph.byDefinition[id] || []});
+            graph(found.graph);
+        }
+    }
+    return preview(id);
+}
+
 async function search() {
     byId("clearQuery").hidden = !query.value;
     const current = ++requestId;
@@ -227,16 +270,17 @@ async function search() {
     byId("welcome").hidden = true;
     byId("results").hidden = false;
     byId("list").replaceChildren(...data.rows.slice(0,data.count).map((row,id) => {
-        const item = button(row.name, () => preview(id), "entry");
-        item.title = row.name;
+        const item = button(signature(row), () => selectMatch(id), "entry");
+        item.title = signature(row) + "\n" + row.path;
+        if (row.kind === "function") item.append(el("small", t(row.definition ? "definition" : "decl")));
         item.dataset.id = id;
         item.append(el("small", row.origin + "  ·  " + row.path.split("/").pop() + ":" + row.line));
         return item;
     }));
     describeMatches(data);
     byId("map").hidden = !data.graph;
-    if (data.graph) graph(data.graph);
-    await preview(data.count ? 0 : data.graph?.incoming[0]);
+    if (data.count) await selectMatch(data.graph?.focus ?? 0);
+    else await preview(undefined);
 }
 function describeMatches(data) {
     if (!data.count) byId("list").replaceChildren(el("p", t("noMatches"), "empty"));
@@ -257,10 +301,11 @@ function graph(data, page = 0) {
     byId("next").onclick = () => graph(data, page + 1);
     byId("graph").scrollTop = 0;
     centerGraph();
-    byId("warning").textContent = t("warning") + (data.limited || found.status.kind === "truncated" ? t("limited") : "");
+    const focusRow = found.rows[data.focus];
+    byId("warning").textContent = t(!focusRow.definition ? "declOnly" : found.count > 1 ? "ambiguous" : "warning") + (data.limited || found.status.kind === "truncated" ? t("limited") : "");
     for (const key of ["incoming","focus","outgoing"]) {
         const title = t(key);
-        const ids = key === "focus" ? [found.rows.findIndex(row => row.kind === "function")]
+        const ids = key === "focus" ? [data.focus]
             : data[key].slice(page * size, (page + 1) * size);
         const container = byId(key);
         container.replaceChildren();
@@ -270,8 +315,8 @@ function graph(data, page = 0) {
             const name = key === "focus" ? data.name : key === "incoming" ? row.caller : row.name;
             const node = el("div",null,"node");
             const focus = key === "focus";
-            const symbol = button(name, focus ? () => preview(id) : () => jump(name), "symbol");
-            symbol.title = focus ? name : t("jump",{name});
+            const symbol = button(focus && found.count > 1 ? signature(row) : name, focus ? () => preview(id) : () => jump(name), "symbol");
+            symbol.title = focus ? signature(row) : t("jump",{name});
             symbol.setAttribute("aria-label", symbol.title);
             symbol.disabled = focus && !row;
             const badge = el("span","f","badge");
@@ -375,7 +420,12 @@ async function preview(id) {
     if (!row) {code.textContent = t("noSource");return;}
     const result = await api("preview",{generation:found.generation,id}).catch(reason => ({error:reason}));
     if (current !== previewId) return;
-    if (result.error) {sourceError = result.error;code.textContent = describe(sourceError);return;}
+    if (result.error) {
+        sourceError = result.error;
+        code.textContent = describe(sourceError);
+        if (sourceError.message === "changedFile") code.append(button(t("rebuild"), () => index("refresh")));
+        return;
+    }
     byId("open").disabled = false;
     let comment = false;
     for (const line of result.source.split("\r\n")) {

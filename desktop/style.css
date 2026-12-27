@@ -280,3 +280,6 @@ button:enabled:active { translate:0 var(--line) }
     .target .gutter { border-left-color:Highlight }
     #themes [aria-pressed=true] { text-decoration:underline }
 }
+#list .entry { white-space:normal; overflow-wrap:anywhere }
+#notice button,#code button { margin-left:var(--s12) }
+#tip { max-width:52em; margin:var(--s16) auto; line-height:1.7 }
