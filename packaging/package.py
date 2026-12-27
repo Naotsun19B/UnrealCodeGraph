@@ -14,7 +14,13 @@ TARGET = "x86_64-pc-windows-msvc"
 ROOT = Path(__file__).resolve().parents[1]
 NOTICES = ROOT / "packaging/notices"
 GUIDES = ("README.md", "README_JP.md", "REFERENCE.md", "REFERENCE_JP.md")
-EXAMPLES = ("examples/Movement.cpp", "examples/explorer-en.png", "examples/explorer-ja.png")
+EXAMPLES = (
+    "examples/Movement.cpp",
+    "examples/explorer-en.png",
+    "examples/explorer-ja.png",
+    "examples/explorer-en-light.png",
+    "examples/explorer-ja-light.png",
+)
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT")
 
 

@@ -16,14 +16,18 @@ The browser, command line and read-only MCP server share a local SQLite index.
 2. Choose **Add index** → **Browse…** and select [examples/Movement.cpp](examples/Movement.cpp).
    Enter `GameEditor` as the label and choose **Create index**.
 3. In **Declarations**, search for `SimulateMovement`. The center node opens the
-   definition on line 10. Select **TickComponent** to see the call on line 19,
-   or use its arrow to search for that function.
+   definition on line 10. Select **Movement.cpp:19** under **TickComponent** to
+   preview the call. Select the function name or focus it and press Enter to search for it.
 4. Choose **Exit** in the sidebar to stop the local process. Closing the tab
    leaves the process running until the idle timeout (normally four minutes).
 
 On first launch, a Japanese browser selects Japanese. Other browser languages
 default to English. Switch between **English** and **日本語** at the top right.
 The choice persists across launches. CLI options and JSON keys stay in English.
+
+In the sidebar, **System** follows changes to the OS theme. Choose **Light** or
+**Dark** to keep a fixed theme across launches. The [light theme](examples/explorer-en-light.png)
+uses a separate palette for C++ syntax and Unreal macros.
 
 ## Explore a project
 
@@ -35,7 +39,7 @@ existing trusted database. **Refresh** updates the selected label after edits.
 | Goal | In the browser |
 | --- | --- |
 | Locate a declaration | Press Ctrl+K, enter a name such as `SButton::FArguments::Text` and press Enter. |
-| Follow calls | In **Declarations**, select a function. Use the graph arrows to explore another symbol. **Calls** lists sites by spelling. |
+| Follow calls | In **Declarations**, select a function. Select names in the graph to explore related functions. **Calls** lists sites by spelling. |
 | Find related code | **Related** shows candidates such as delegate operations and inheritance. |
 | Compare two versions | Index both versions in one database. Choose **Compare** and select the second label. |
 | Open the source | Select a result, choose VS Code, Rider or Visual Studio and click **Open in editor**. **Copy path** works without an IDE. |
@@ -81,7 +85,7 @@ before using it on a project. Check the original source when `fallback` is true.
 ## Local data and privacy
 
 - The browser uses a random port on `127.0.0.1`. Keep the session URL private.
-- Language and the last 30 distinct searches per database are stored under
+- Language, theme and the last 30 distinct searches per database are stored under
   `%USERPROFILE%\.unrealcodegraph`. **Clear** removes the current database's history.
 - Open only trusted files and indexes. Databases can contain absolute paths,
   source excerpts and build settings. Keep them out of source control and use
