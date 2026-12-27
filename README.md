@@ -66,8 +66,10 @@ the results. A missing match cannot prove that an API was removed.
 - Expand the source excerpt, copy code or switch to a unique indexed header or
   implementation with the same file stem. **Compare** aligns excerpts from two
   selected candidates. Check the evidence and file locations before inferring a change.
-- **Macro expansion** uses standalone Clang without UBT definitions or project
-  include paths. Missing headers and conditional code can change the output.
+- **Macro expansion** uses supported defines, include paths and forced includes from
+  one current complete Clang analysis, including UBT settings from `analyze-project`.
+  Unity, multiple configurations or unsupported flags use a standalone preview.
+  Check the configuration marker before relying on conditional code.
 - Manage labels in the sidebar to check freshness, rename an index or remove it.
   Removing an index leaves the source files intact.
 

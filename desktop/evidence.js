@@ -1,5 +1,23 @@
 // Keep Blueprint evidence separate from source handles accepted by the editor.
 let inspectedAsset = null;
+// Restrict only edges that Clang connects to a different indexed body.
+function refineIncoming(data, row) {
+    const graph = data.graph;
+    graph.allIncoming ??= graph.incoming;
+    graph.incoming = graph.allIncoming.filter(id => {
+        const {resolution,clang} = data.rows[id];
+        if (resolution !== "static" || !clang) return true;
+        if (clang.name !== row.name && clang.name.split("::").pop() !== row.name) return false;
+        const body = data.rows.slice(0,data.count).find(item => item.definition && item.path===clang.path &&
+            item.start<=clang.start && clang.start<item.end);
+        return !body || !row.definition || body===row;
+    });
+    if (!inspectedAsset) return;
+    const parts = row.name.split("::"), name = parts.pop(), owner = parts.pop();
+    graph.assets = inspectedAsset.nodes.filter(node => node.function===name &&
+        (!owner || !node.owner || node.owner===owner || owner.replace(/^[UAI]/,"")===node.owner ||
+         node.node_class==="K2Node_CallParentFunction" || node.node_class==="K2Node_Message"));
+}
 function linkEvidence(data) {
     byId("comparison").hidden = mode !== "compare";
     const heading = byId("map").querySelector("h2");
@@ -44,7 +62,8 @@ function explain(row) {
     const reason = row.stale || sourceError?.message === "changedFile" ? "changedFile" :
         sourceError ? "unverifiedSource" : row.recovered || row.conditions?.length ?
         "syntaxPartial" : row.kind === "call" ? "syntaxEvidence" : "syntaxOk";
-    const parts = [t(reason),row.origin,row.module,row.kind,row.action,row.target,row.macro,
+    const parts = [row.clang && !sourceError ? t(row.resolution==="static" ? "staticCall" : "dynamicCall") : t(reason),
+        row.clang?.name,row.clang?.type,row.origin,row.module,row.kind,row.action,row.target,row.macro,
         ...(row.conditions || []), row.path+":"+row.line];
     byId("reason").textContent = parts.filter(Boolean).join(" · ");
 }
@@ -155,6 +174,7 @@ byId("macroView").onclick = async () => {
         const result = await api("expand",request);
         if (current!==comparisonRequest) return;
         expanded.code.replaceChildren();
+        if (result.configuration) byId("sideNote").textContent = t("configuredMacro")+" · "+result.configuration.slice(0,12);
         if (!result.success) byId("sideNote").textContent += " "+t("partialMacro");
         const tokens = new Map(result.lines.map(row=>[Number(row.line),row]));
         for (const row of rows) renderLine(expanded.code,tokens.get(Number(row.line)));

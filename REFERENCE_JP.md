@@ -47,7 +47,9 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 
 `ucg blueprint "Content/MyActor.uasset"` は、信頼できるクック前の単体アセットを読み取ります。エディターの起動、プロジェクトのビルド、テキストの書き出しは不要です。対象はリトルエンディアン、256 MiB 以下で、パッケージ内の UE4 バージョンが 522、UE5 バージョンが 1004 または 1012〜1018 のファイルです。
 
-`call_nodes` は `K2Node_CallFunction` のエクスポートから型を確認して読み取った `FunctionReference` です。`function_imports` はパッケージの依存情報です。読み取れなかったノードは `skipped` を確認してください。結果が空でも参照の不存在は断定できません。派生ノード、実行時の経路、独自の保存形式、クック済みコンテナーは対象外です。
+`call_nodes` は `K2Node_CallFunction`、CallParentFunction、CallArrayFunction、CallFunctionOnMember、Message、PromotableOperator から型を確認して読み取った `FunctionReference` です。保存時のクラスは `node_class`、パッケージの依存情報は `function_imports`、読み取れなかったノードは `skipped` を確認してください。結果が空でも参照の不存在は断定できません。他の派生ノード、実行時の経路、独自の保存形式、クック済みコンテナーは対象外です。
+
+ブラウザーと MCP の呼び出し結果の `resolution` は、最新の Clang 解析で静的な対象が一意なら `static`、名前の一致や仮想呼び出しなら `candidate`、解決できない場合は `unresolved` です。ビルド設定を変えた場合は再解析してください。実行時の接続を保証するものではありません。
 
 ## 信頼できるソースの Clang 解析
 

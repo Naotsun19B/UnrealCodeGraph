@@ -1,4 +1,9 @@
 {
+  "staticCall": {"en":"Clang · static","ja":"Clang · 静的確定"},
+  "possibleCall": {"en":"Candidate","ja":"推定"},
+  "unresolvedCall": {"en":"Unresolved","ja":"未解決"},
+  "dynamicCall": {"en":"Virtual call · runtime target unknown","ja":"仮想呼び出し · 実行先は未確定"},
+  "configuredMacro": {"en":"Cached preprocessing settings · normalized whitespace","ja":"保存済みのプリプロセッサ設定を使用 · 空白は正規化"},
   "macroView": {"en":"Macro expansion","ja":"マクロ展開"},
   "original": {"en":"Source","ja":"元のコード"},
   "expanded": {"en":"Preprocessed tokens","ja":"展開後のトークン"},

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{index::canonical, semantic};
 
+pub mod evidence;
 mod prefix;
 pub use prefix::SharedHeaders;
 
@@ -149,7 +150,7 @@ impl Request {
         let path = canonical(path)?;
         let directory = std::env::current_dir()?;
         // Invalidate pre-dispatch reports even when the original inputs are unchanged.
-        let fingerprint = serde_json::to_vec(&("dispatch-v2", directory, options, wrapper))?;
+        let fingerprint = serde_json::to_vec(&("dispatch-v3", directory, options, wrapper))?;
         let config = blake3::hash(&fingerprint).to_string();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(REQUESTS)?;

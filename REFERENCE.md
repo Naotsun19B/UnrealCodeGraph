@@ -63,11 +63,18 @@ For `unit` and `path`, use the exact `source` and `configuration` returned by
 Run `ucg blueprint "Content/MyActor.uasset"` on a trusted uncooked standalone
 editor package (UE4 version 522 and UE5 version 1004 or 1012–1018, little endian,
 up to 256 MiB). No editor, project build or text export is needed.
-`call_nodes` contains typed FunctionReference fields from K2Node_CallFunction
-exports. `function_imports` are separate package dependencies. Inspect `skipped`
-for unreadable nodes. Missing nodes cannot prove absence. Derived node types,
+`call_nodes` contains typed FunctionReference fields from K2Node_CallFunction,
+CallParentFunction, CallArrayFunction, CallFunctionOnMember, Message and
+PromotableOperator nodes. See `node_class` for the serialized class.
+`function_imports` are separate package dependencies. Inspect `skipped`
+for unreadable nodes. Missing nodes cannot prove absence. Other derived node types,
 runtime execution, custom versions of the layout and cooked containers are
 outside this reader's scope.
+
+Call matches in the browser and MCP use `resolution`. A `static` match has a unique
+current Clang target for the call site. A `candidate` can be a spelling match or
+a virtual call with a known static type. An `unresolved` call needs source review.
+Reanalyze after changing build settings. Runtime dispatch is not guaranteed.
 
 ## Analyze trusted sources
 

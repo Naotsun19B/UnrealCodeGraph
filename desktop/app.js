@@ -259,6 +259,7 @@ function selectMatch(id) {
         byId("map").hidden = row.kind !== "function";
         if (row.kind === "function") {
             Object.assign(found.graph, {focus:id, name:row.name, outgoing:found.graph.byDefinition[id] || []});
+            refineIncoming(found, row);
             graph(found.graph);
             levels(!byId("tree").hidden);
         }
@@ -345,7 +346,7 @@ function graph(data, page = 0) {
             const id = edge.id ?? edge;
             const title = t(edge.kind || key);
             const row = found.rows[id];
-            const name = edge.name || (key === "focus" ? data.name : key === "incoming" ? row.caller : row.name);
+            const name = edge.name || (key === "focus" ? data.name : key === "incoming" ? row.caller : row.clang?.name || row.name);
             const node = el("div",null,"node");
             const focus = key === "focus";
             const symbol = button(focus && !data.related && found.count > 1 ? signature(row) : name, focus ? () => preview(id) : () => jump(name), "symbol");
@@ -361,7 +362,9 @@ function graph(data, page = 0) {
             badge.setAttribute("aria-hidden","true");
             symbol.prepend(badge);
             const location = row ? row.path.split(/[\\/]/).pop() + ":" + row.line : "";
-            const meta = button(title + (location ? " · " + location : ""), () => preview(id), "location");
+            const certainty = row?.kind === "call" ? t(row.resolution === "static" ? "staticCall" :
+                row.resolution === "unresolved" ? "unresolvedCall" : "possibleCall") : title;
+            const meta = button(certainty + (location ? " · " + location : ""), () => preview(id), "location");
             meta.title = row ? t("previewLocation",{location}) : title;
             meta.setAttribute("aria-label", title + " · " + name + (row ? " · " + meta.title : ""));
             meta.disabled = !row;

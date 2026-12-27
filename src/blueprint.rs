@@ -257,7 +257,18 @@ fn parse(bytes: &[u8]) -> Result<Value> {
         let Some(class) = imported(export.integer()?, &imports) else {
             continue;
         };
-        if class["name"] != "K2Node_CallFunction" || class["class"] != "Class" {
+        if !matches!(
+            class["name"].as_str(),
+            Some(
+                "K2Node_CallFunction"
+                    | "K2Node_CallParentFunction"
+                    | "K2Node_CallArrayFunction"
+                    | "K2Node_CallFunctionOnMember"
+                    | "K2Node_Message"
+                    | "K2Node_PromotableOperator"
+            )
+        ) || class["class"] != "Class"
+        {
             continue;
         }
         let outer = class["outer"].as_i64().context("missing class owner")? as i32;
@@ -288,6 +299,8 @@ fn parse(bytes: &[u8]) -> Result<Value> {
         match Cursor(script).fields(&names, modern, true) {
             Ok(mut fields) if fields["function"].is_string() && fields["function"] != "None" => {
                 fields["node"] = json!(node);
+                fields["node_class"] = class["name"].clone();
+                fields["resolution"] = json!("candidate");
                 fields["export"] = json!(index + 1);
                 fields["offset"] = json!(offset);
                 if let Some(parent) = fields["parent_index"]
@@ -309,7 +322,7 @@ fn parse(bytes: &[u8]) -> Result<Value> {
     Ok(
         json!({"package":package,"version":version,"names":name_count,"imports":import_count,
         "function_imports":functions,"call_nodes":calls,"skipped":skipped,"runtime":"unverified",
-        "scope":"serialized K2Node_CallFunction only","fallback":true}),
+        "scope":"serialized FunctionReference on supported BlueprintGraph call nodes","fallback":true}),
     )
 }
 

@@ -676,7 +676,8 @@ fn event_action(function: &str) -> Option<(&str, &'static str)> {
     let action = match operation {
         "AddDynamic" | "AddUniqueDynamic" | "BindDynamic" | "AddUObject" | "BindUObject"
         | "BindSP" | "AddSP" | "BindRaw" | "AddRaw" | "BindStatic" | "AddStatic" | "AddLambda"
-        | "BindLambda" | "AddWeakLambda" | "BindWeakLambda" => "bind",
+        | "BindLambda" | "AddWeakLambda" | "BindWeakLambda" | "BindThreadSafeSP"
+        | "AddThreadSafeSP" | "BindUFunction" | "AddUFunction" => "bind",
         "Broadcast" | "Execute" | "ExecuteIfBound" => "invoke",
         "RemoveDynamic" | "RemoveAll" | "Unbind" => "unbind",
         _ => return None,
@@ -693,7 +694,8 @@ fn binding<'a>(function: &str, arguments: &'a str) -> Option<&'a str> {
     match method {
         "AddDynamic" | "AddUniqueDynamic" | "AddUObject" | "AddRaw" | "BindUObject" | "BindRaw"
         | "BindDynamic" | "CreateUObject" | "CreateRaw" | "BindSP" | "AddSP" | "AddStatic"
-        | "BindStatic" | "CreateSP" | "CreateStatic" | "RemoveDynamic" => {
+        | "BindStatic" | "CreateSP" | "CreateStatic" | "RemoveDynamic" | "BindThreadSafeSP"
+        | "AddThreadSafeSP" | "CreateThreadSafeSP" => {
             METHOD.captures(arguments)?.get(1).map(|part| part.as_str())
         }
         "IMPLEMENT_MODULE" | "IMPLEMENT_GAME_MODULE" | "IMPLEMENT_PRIMARY_GAME_MODULE" => {

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 12;
+const SYNTAX_REVISION: i64 = 13;
 
 /// Keep older path-based databases usable without an automatic multi-gigabyte migration.
 fn is_compact(connection: &Connection) -> Result<bool> {
@@ -444,6 +444,7 @@ pub fn lookup_scope(
     if is_truncated {
         matches.truncate(MATCH_LIMIT);
     }
+    crate::unit::evidence::annotate(connection, &mut matches)?;
     let status = if is_truncated {
         "truncated"
     } else if matches.is_empty() {

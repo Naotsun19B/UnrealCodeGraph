@@ -448,12 +448,7 @@ impl Session {
                     "changedFile"
                 );
                 let line = fact["line"].as_u64().context("line")? as u32;
-                ucg::semantic::expand_lines(
-                    path,
-                    &source,
-                    line.saturating_sub(12),
-                    line.saturating_add(12),
-                )
+                ucg::unit::evidence::expand(&index::reader(&self.database)?, fact, &source, line)
             }
             "preview" | "editor" => {
                 ensure!(command["generation"] == self.generation, "changedResults");
@@ -553,6 +548,7 @@ fn connections(database: &Path, label: &str, name: &str, rows: &mut Vec<Value>) 
         }
         by_definition[position.to_string()] = json!(outgoing);
     }
+    ucg::unit::evidence::annotate(&snapshot, &mut rows[definitions.len() + incoming.len()..])?;
     let outgoing = by_definition[focus.to_string()]
         .as_array()
         .cloned()
@@ -731,6 +727,47 @@ mod tests {
                 "Second"
             };
             assert_eq!(result["rows"][target]["name"], expected);
+        }
+        Ok(())
+    }
+
+    /// Preserve exact overload offsets and refuse to choose between build settings.
+    #[test]
+    fn joins_current_calls_and_expands_configured_tokens() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("dispatch.cpp");
+        let database = directory.path().join("graph.db");
+        std::fs::write(
+            &source,
+            concat!(
+                "void Run(int){} void Run(float){}\n",
+                "void Test(){Run(1); Run(2.f);}\nint value=VALUE;\n"
+            ),
+        )?;
+        let mut session = Session::new(database.clone(), directory.path().into());
+        session.execute(Action::Index("demo".into(), source.clone(), None))?;
+        let search = json!({"op":"search","name":"Run","label":"demo","mode":"declarations"});
+        for value in [42, 43] {
+            let report =
+                ucg::unit::analyze(&database, "demo", &source, &[format!("-DVALUE={value}")])?;
+            assert_eq!(report["status"], "complete");
+            let result = session.handle(&search)?;
+            let calls = result["graph"]["incoming"].as_array().context("calls")?;
+            assert_eq!(calls.len(), 2);
+            let first = &result["rows"][calls[0].as_u64().unwrap() as usize];
+            let second = &result["rows"][calls[1].as_u64().unwrap() as usize];
+            let expansion = session.handle(&json!({
+                "op":"expand","generation":result["generation"],"id":0
+            }))?;
+            if value == 42 {
+                assert_eq!(first["resolution"], "static", "{first} {}", report["calls"]);
+                assert_ne!(first["clang"]["start"], second["clang"]["start"]);
+                assert!(expansion["lines"].to_string().contains("42"));
+            } else {
+                assert!(first["clang"].is_null());
+                assert!(expansion["configuration"].is_null());
+                assert!(expansion["lines"].to_string().contains("VALUE"));
+            }
         }
         Ok(())
     }

@@ -241,6 +241,33 @@ namespace
 					}
 				}
 			}
+			else if (const auto* subscript = llvm::dyn_cast<ArraySubscriptExpr>(current))
+			{
+				// Only a fixed local table has a stable initializer. A variable index leaves all slots possible.
+				const auto* base = llvm::dyn_cast<DeclRefExpr>(subscript->getBase()->IgnoreParenImpCasts());
+				const auto* table = base ? llvm::dyn_cast<VarDecl>(base->getDecl()) : nullptr;
+				if (!table || table->getDeclContext() != caller || !table->hasInit() ||
+					!table->getType()->isArrayType() || !subscript->getType().isConstQualified() ||
+					subscript->getType().isVolatileQualified())
+				{
+					return;
+				}
+
+				const auto* entries = llvm::dyn_cast<InitListExpr>(table->getInit()->IgnoreParenImpCasts());
+				if (!entries || entries->getNumInits() > 64)
+				{
+					return;
+				}
+
+				const auto* index = llvm::dyn_cast<IntegerLiteral>(subscript->getIdx()->IgnoreParenImpCasts());
+				for (unsigned slot = 0; slot < entries->getNumInits(); ++slot)
+				{
+					if (!index || index->getValue() == slot)
+					{
+						collectTargets(entries->getInit(slot), seen, targets);
+					}
+				}
+			}
 			else if (const auto* choice = llvm::dyn_cast<ConditionalOperator>(current))
 			{
 				collectTargets(choice->getTrueExpr(), seen, targets);

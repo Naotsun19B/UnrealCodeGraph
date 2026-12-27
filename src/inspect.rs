@@ -131,6 +131,7 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
             "attributes",
             "conditions",
             "caller",
+            "clang",
             "template",
             "bases",
             "module",
@@ -152,6 +153,10 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
             } else {
                 row[key] = value.clone();
             }
+        }
+        if fact["kind"] == "call" {
+            row["resolution"] = fact["resolution"].clone();
+            fallback |= fact["resolution"] != "static";
         }
         if fact["origin"] != lookup["label"] {
             row["origin"] = fact["origin"].clone();

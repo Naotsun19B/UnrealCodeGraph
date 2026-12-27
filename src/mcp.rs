@@ -56,8 +56,10 @@ fn compact_lookup(output: &mut Value) {
         let Some(fields) = evidence.as_object_mut() else {
             continue;
         };
+        let is_call = fields.get("kind").is_some_and(|kind| kind == "call");
         fields.retain(|key, value| {
-            !matches!(key.as_str(), "hash" | "start" | "end" | "resolution")
+            !matches!(key.as_str(), "hash" | "start" | "end")
+                && (is_call || key != "resolution")
                 && value != ""
                 && value.as_array().is_none_or(|items| !items.is_empty())
         });

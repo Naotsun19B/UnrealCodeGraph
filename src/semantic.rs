@@ -27,7 +27,18 @@ mod bridge {
 
 /// Preview preprocessor tokens without accepting compiler switches from the browser.
 pub fn expand_lines(path: &str, source: &str, first: u32, last: u32) -> Result<Value> {
-    let encoded = bridge::expand_lines(path, source, &options(&[])?, first, last);
+    expand_with(path, source, first, last, &[])
+}
+
+/// Use only preprocessing switches approved by the local analysis reader.
+pub(crate) fn expand_with(
+    path: &str,
+    source: &str,
+    first: u32,
+    last: u32,
+    flags: &[String],
+) -> Result<Value> {
+    let encoded = bridge::expand_lines(path, source, &options(flags)?, first, last);
     Ok(serde_json::from_str(&encoded)?)
 }
 
@@ -346,7 +357,9 @@ mod tests {
                 "int* const ptr=&output; int* const alias=ptr; int& ref=*alias; ref=value;",
                 "int* other=&output; other=&value; *other=0;",
                 "auto const pick=flag?&A:&B; pick(); auto change=&A; change=&B; change();",
-                "auto const member=&Base::run; (object.*member)(); Base local; local.run();}"
+                "auto const member=&Base::run; (object.*member)(); Base local; local.run();",
+                "void (*const table[])()={A,B}; table[1](); table[flag]();",
+                "void (*mutableTable[])()={A,B}; mutableTable[1]();}"
             ),
         )?;
         let report = analyze(&path, &[])?;
@@ -359,6 +372,9 @@ mod tests {
         assert!(calls[1]["indirect_candidates"].is_null());
         assert_eq!(calls[2]["indirect_candidates"].as_array().unwrap().len(), 1);
         assert!(calls[3]["dispatch_target"].is_number());
+        assert_eq!(calls[4]["indirect_candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(calls[5]["indirect_candidates"].as_array().unwrap().len(), 2);
+        assert!(calls[6]["indirect_candidates"].is_null());
         Ok(())
     }
 
