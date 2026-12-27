@@ -2,7 +2,13 @@
 
 [English](README.md) · **日本語** · [CLI・MCP リファレンス](REFERENCE_JP.md)
 
+[![Windows CI](https://github.com/Naotsun19B/UnrealCodeGraph/actions/workflows/windows.yml/badge.svg?branch=master)](https://github.com/Naotsun19B/UnrealCodeGraph/actions/workflows/windows.yml)
+
 Windows x64 で Unreal Engine の C++ コードを探索するツールです。宣言や呼び出し元の検索、エンジンのバージョン間比較、Blueprint が参照する関数の調査ができます。専用ウィンドウ、ブラウザー、コマンドライン、読み取り専用の MCP サーバーで、同じローカルの SQLite 索引を利用できます。
+
+**[Windows x64 版をダウンロード](https://github.com/Naotsun19B/UnrealCodeGraph/releases/latest)** · [リリースノート](https://github.com/Naotsun19B/UnrealCodeGraph/releases)
+
+**Assets** から末尾が `-windows-x64.zip` のファイルを選びます。**Source code** には実行ファイルが含まれません。ダウンロードした ZIP を PowerShell の `Get-FileHash -Algorithm SHA256` で検証する場合は、同じ場所にある `.zip.sha256` の値と照合してください。
 
 ![SimulateMovement の呼び出し元と呼び出し先が各2件、下部に該当行を表示した画面](examples/explorer-ja.png)
 
@@ -12,6 +18,8 @@ Windows x64 で Unreal Engine の C++ コードを探索するツールです。
 2. 空のワークスペースで **サンプルを試す** を押すと、索引を作成して手順3の検索結果を表示します。自分でラベルを付ける場合は **索引を追加** → **参照…** で [examples/Movement.cpp](examples/Movement.cpp) を選択し、ラベルに `GameEditor` と入力して **索引を作成** を押します。
 3. **宣言** で `SimulateMovement` を検索します。グラフ中央のノードを選ぶと、10行目の定義が表示されます。左側の **TickComponent** の下にある **Movement.cpp:19** を選ぶと、19行目の呼び出し箇所が表示されます。関数名をクリックするか、Tab で関数名に移動して Enter を押すと、その関数を検索できます。
 4. 左下の **終了** でローカルのプロセスを停止します。タブだけを閉じた場合、通信が途絶えてから通常4分で自動終了します。
+
+![専用ウィンドウと既定のブラウザーを選べる起動画面](examples/startup-ja.png)
 
 **次回からもこの方法で開く** にチェックを入れると、次回から選択画面を省略できます。左側の **次回の起動方法** で **毎回選ぶ**、**専用ウィンドウ**、**既定のブラウザー** に変更できます。
 
@@ -75,9 +83,16 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 ## ローカルデータとプライバシー
 
 - 単体版の GUI は `127.0.0.1` の自動割り当てポートに接続します。起動時の URL は共有しないでください。
-- 表示言語、テーマ、エディター、最近開いた DB のパス最大8件、DB ごとに直近30件の重複を除いた検索履歴を `%USERPROFILE%\.unrealcodegraph` に保存します。**消去** で現在の DB の履歴を削除できます。
+- 起動方法、表示言語、テーマ、エディター、最近開いた DB のパス最大8件、DB ごとに直近30件の重複を除いた検索履歴を `%USERPROFILE%\.unrealcodegraph` に保存します。**消去** で現在の DB の履歴を削除できます。
+- 専用ウィンドウは WebView2 のプロファイルを `%LOCALAPPDATA%\UnrealCodeGraph\WebView2` に保存します。
 - 信頼できるファイルと索引だけを開いてください。DB には絶対パス、ソースの抜粋、ビルド設定が含まれることがあります。バージョン管理から除外し、アクセス権の異なるプロジェクトでは DB を分けてください。
 - AI クライアントは取得した情報をプロバイダーへ送信する場合があります。接続前にクライアントの権限とデータの取り扱いを確認してください。
+
+## 不具合を報告する
+
+[GitHub Issues](https://github.com/Naotsun19B/UnrealCodeGraph/issues) で同じ報告があるかを確認し、見つからなければ新しい Issue を作成してください。ツールと Windows のバージョン、関連する場合は Unreal Engine のバージョン、使用した画面やコマンド、再現手順、期待した結果と実際の結果を記載してください。呼び出し先の誤検出には、解析方法と公開できる小さな再現例があると調査に役立ちます。
+
+非公開コード、Unreal Engine のソース、DB、応答ファイル、セッション URL は投稿しないでください。スクリーンショットやログに個人のパスや認証情報が含まれていないかも確認してください。
 
 ## ソースからビルドする
 

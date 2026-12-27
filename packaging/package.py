@@ -16,6 +16,8 @@ NOTICES = ROOT / "packaging/notices"
 GUIDES = ("README.md", "README_JP.md", "REFERENCE.md", "REFERENCE_JP.md")
 EXAMPLES = (
     "examples/Movement.cpp",
+    "examples/startup-en.png",
+    "examples/startup-ja.png",
     "examples/explorer-en.png",
     "examples/explorer-ja.png",
     "examples/explorer-en-light.png",
