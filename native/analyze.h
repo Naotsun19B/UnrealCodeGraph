@@ -2,6 +2,15 @@
 
 #include "rust/cxx.h"
 
+// Return preprocessed tokens expanded within the selected main-file lines.
+rust::String expandLines(
+	rust::Str path,
+	rust::Str source,
+	rust::Slice<const rust::String> arguments,
+	uint32_t first,
+	uint32_t last
+);
+
 // Generate a batch-private Clang prefix and return the exact input hashes.
 rust::String precompile(
 	rust::Str header,

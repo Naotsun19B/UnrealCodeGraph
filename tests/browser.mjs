@@ -29,7 +29,7 @@ async function until(test) {
 
 let socket;
 try {
-    writeFileSync(source, "void Run(int){First();} void Run(float){Second();}\n");
+    writeFileSync(source, "#define INC(x) x + 1\nvoid Run(int){First();} void Run(float){Second();}\nint value=INC(1);\n");
     execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Demo",source]);
     const gui = launch(join(bin,"ucg-desktop.exe"), ["--db",db,"--no-browser"],
         {env:{...process.env,USERPROFILE:folder}});
@@ -73,7 +73,10 @@ try {
         assert.equal(count,1);
         assert(callee.includes(title.includes("(int)") ? "First" : "Second"));
     }
-    await evaluate('query.value="Changed";query.dispatchEvent(new Event("input"))');
+    await evaluate('byId("macroView").click()');
+    await until(() => evaluate('sides.innerText.includes("1 + 1")'));
+    assert(await evaluate('sides.querySelectorAll("pre")[0].childElementCount===sides.querySelectorAll("pre")[1].childElementCount'));
+    await evaluate('modal.close();query.value="Changed";query.dispatchEvent(new Event("input"))');
     assert(await evaluate('byId("results").hidden && !found'));
     await evaluate('byId("clearQuery").click();language.value="ja";language.onchange()');
     assert(await evaluate('!query.value && entries.length===1 && document.documentElement.lang==="ja"'));

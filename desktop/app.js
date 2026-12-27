@@ -41,6 +41,9 @@ function paintLanguage() {
             if (row.kind === "function") entry.firstElementChild.textContent = t(row.definition ? "definition" : "decl");
         }
         describeMatches(found);
+        linkEvidence(found);
+        explain(found.rows[selected]);
+        if (!byId("tree").hidden && found.graph && !found.graph.related) levels(true);
         if (found.graph) graph(found.graph, graphPage);
         if (!found.rows[selected]) {
             byId("file").textContent = t("file");
@@ -249,7 +252,10 @@ function signature(row) {
 
 function selectMatch(id) {
     const row = found.rows[id];
-    if (found.graph) {
+    if (found.graph?.related) {
+        found.graph.focus = id;
+        graph(found.graph);
+    } else if (found.graph) {
         byId("map").hidden = row.kind !== "function";
         if (row.kind === "function") {
             Object.assign(found.graph, {focus:id, name:row.name, outgoing:found.graph.byDefinition[id] || []});
@@ -277,6 +283,7 @@ async function search() {
         .finally(() => {if (current === requestId) searching = false;});
     if (current !== requestId) return;
     found = data;
+    linkEvidence(data);
     rememberView();
     partners.clear();
     lookups.clear();
@@ -310,7 +317,8 @@ function describeMatches(data) {
 function graph(data, page = 0) {
     graphPage = page;
     const size = 6;
-    const pages = Math.ceil(Math.max(data.incoming.length, data.outgoing.length) / size);
+    const incoming = [...(data.assets || []),...data.incoming];
+    const pages = Math.ceil(Math.max(incoming.length, data.outgoing.length) / size);
     byId("pager").hidden = pages < 2;
     byId("page").textContent = (page + 1) + " / " + pages;
     byId("prev").disabled = page === 0;
@@ -321,19 +329,26 @@ function graph(data, page = 0) {
     centerGraph();
     const focusRow = found.rows[data.focus];
     byId("warning").textContent = t(!focusRow.definition ? "declOnly" : found.count > 1 ? "ambiguous" : "warning") + (data.limited || found.status.kind === "truncated" ? t("limited") : "");
+    if (data.related) byId("warning").textContent = t("syntaxEvidence");
+    if (data.assets?.length) byId("warning").textContent += " · "+t("assetNode");
     for (const key of ["incoming","focus","outgoing"]) {
-        const title = t(key);
         const ids = key === "focus" ? [data.focus]
-            : data[key].slice(page * size, (page + 1) * size);
+            : (key === "incoming" ? incoming : data[key]).slice(page * size, (page + 1) * size);
         const container = byId(key);
         container.replaceChildren();
-        if (!ids.length) container.append(el("small", t(data[key].length ? "previousOnly" : key === "incoming" ? "noIncoming" : "noOutgoing")));
-        for (const id of ids) {
+        if (!ids.length) container.append(el("small", t(data.related ? "emptyRel" : data[key].length ? "previousOnly" : key === "incoming" ? "noIncoming" : "noOutgoing")));
+        for (const edge of ids) {
+            if (edge?.function) {
+                container.append(blueprintNode(edge));
+                continue;
+            }
+            const id = edge.id ?? edge;
+            const title = t(edge.kind || key);
             const row = found.rows[id];
-            const name = key === "focus" ? data.name : key === "incoming" ? row.caller : row.name;
+            const name = edge.name || (key === "focus" ? data.name : key === "incoming" ? row.caller : row.name);
             const node = el("div",null,"node");
             const focus = key === "focus";
-            const symbol = button(focus && found.count > 1 ? signature(row) : name, focus ? () => preview(id) : () => jump(name), "symbol");
+            const symbol = button(focus && !data.related && found.count > 1 ? signature(row) : name, focus ? () => preview(id) : () => jump(name), "symbol");
             symbol.title = focus ? signature(row) : t("jump",{name});
             symbol.setAttribute("aria-label", symbol.title);
             if (!focus) {
@@ -342,7 +357,7 @@ function graph(data, page = 0) {
                 symbol.addEventListener("focus",reveal,{once:true});
             }
             symbol.disabled = focus && !row;
-            const badge = el("span","f","badge");
+            const badge = el("span",data.related ? "↔" : "f","badge");
             badge.setAttribute("aria-hidden","true");
             symbol.prepend(badge);
             const location = row ? row.path.split(/[\\/]/).pop() + ":" + row.line : "";
@@ -440,6 +455,8 @@ async function preview(id, context = 12) {
     const row = found.rows[id], code = byId("code");
     selected = id;
     sourceError = null;
+    explain(row);
+    byId("macroView").disabled = !row;
     document.querySelectorAll("[data-id]").forEach(item => {
         const active = Number(item.dataset.id) === id;
         item.classList.toggle("active", active);
@@ -457,6 +474,8 @@ async function preview(id, context = 12) {
     if (current !== previewId) return;
     if (result.error) {
         sourceError = result.error;
+        explain(row);
+        byId("macroView").disabled = true;
         code.textContent = describe(sourceError);
         if (sourceError.message === "changedFile") code.append(button(t("rebuild"), () => index("refresh")));
         return;
@@ -513,6 +532,8 @@ byId("browse").onclick = async () => {
 let assetRequest = 0, updateAsset = () => {};
 byId("assetPath").oninput = () => {
     assetRequest++;
+    inspectedAsset = null;
+    if (found?.graph) {found.graph.assets = [];graph(found.graph); }
     updateAsset = () => {};
     byId("nodes").replaceChildren();
     byId("filter").hidden = true;
@@ -527,6 +548,8 @@ byId("inspect").onsubmit = async event => {
     try {
         const data = await api("blueprint", {path:byId("assetPath").value});
         if (current !== assetRequest) return;
+        inspectedAsset = {file:byId("assetPath").value.split(/[\\/]/).pop(),nodes:data.call_nodes};
+        if (found?.graph) {linkEvidence(found);graph(found.graph);}
         updateAsset = () => {
             summary.textContent = t("assetSummary",{nodes:data.call_nodes.length,skipped:data.skipped.length})
                 + (label.value ? t("assetTip") : "");
@@ -614,5 +637,6 @@ document.onkeydown = event => {
     }
 };
 /*EXPLORER*/
+/*EVIDENCE*/
 paintLanguage();
 api("init").then(data => {show(data);heartbeat();});

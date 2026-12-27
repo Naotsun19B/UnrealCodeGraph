@@ -435,6 +435,26 @@ impl Session {
                 self.facts.extend(candidates);
                 Ok(json!({"id":id,"row":self.facts[id]}))
             }
+            "expand" => {
+                ensure!(command["generation"] == self.generation, "changedResults");
+                let fact = self
+                    .facts
+                    .get(command["id"].as_u64().context("id")? as usize)
+                    .context("result")?;
+                let path = fact["path"].as_str().context("path")?;
+                let source = std::fs::read_to_string(path)?;
+                ensure!(
+                    fact["hash"] == blake3::hash(source.as_bytes()).to_hex().as_str(),
+                    "changedFile"
+                );
+                let line = fact["line"].as_u64().context("line")? as u32;
+                ucg::semantic::expand_lines(
+                    path,
+                    &source,
+                    line.saturating_sub(12),
+                    line.saturating_add(12),
+                )
+            }
             "preview" | "editor" => {
                 ensure!(command["generation"] == self.generation, "changedResults");
                 let fact = self
@@ -712,6 +732,20 @@ mod tests {
             };
             assert_eq!(result["rows"][target]["name"], expected);
         }
+        Ok(())
+    }
+
+    /// Use the bundled preprocessor and distinguish unexpanded source from emitted tokens.
+    #[test]
+    fn expands_local_macros() -> Result<()> {
+        let result = ucg::semantic::expand_lines(
+            "example.cpp",
+            "#define STEP(x) x + 1\nint x=STEP(3);",
+            2,
+            2,
+        )?;
+        assert_eq!(result["success"], true);
+        assert_eq!(result["lines"][0]["text"], "int x = 3 + 1 ;");
         Ok(())
     }
 

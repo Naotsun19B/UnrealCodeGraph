@@ -10,11 +10,25 @@ mod bridge {
     // SAFETY: C++ copies the data before destroying the translation unit.
     unsafe extern "C++" {
         include!("analyze.h");
+        #[cxx_name = "expandLines"]
+        fn expand_lines(
+            path: &str,
+            source: &str,
+            arguments: &[String],
+            first: u32,
+            last: u32,
+        ) -> String;
         fn precompile(header: &str, output: &str, arguments: &[String]) -> String;
         #[cxx_name = "checkImports"]
         fn check_imports(consumer: &[u8], provider: &[u8], module: &str) -> Result<String>;
         fn analyze(path: &str, source: &str, arguments: &[String], focus: &str) -> String;
     }
+}
+
+/// Preview preprocessor tokens without accepting compiler switches from the browser.
+pub fn expand_lines(path: &str, source: &str, first: u32, last: u32) -> Result<Value> {
+    let encoded = bridge::expand_lines(path, source, &options(&[])?, first, last);
+    Ok(serde_json::from_str(&encoded)?)
 }
 
 /// Compare a trusted consumer's named imports to the selected PE provider.

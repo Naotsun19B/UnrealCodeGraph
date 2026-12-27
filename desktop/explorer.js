@@ -105,7 +105,7 @@ let scale = 1;
 function zoom(value) {
     scale = Math.max(.1,Math.min(3,value));
     canvas.style.zoom = scale;
-    canvas.style.width = Math.max(viewport.clientWidth,canvas.scrollWidth/2) + "px";
+    canvas.style.width = scale===1 ? "" : viewport.clientWidth+"px";
     byId("zoomReset").textContent = Math.round(scale*100)+"%";
     centerGraph();
     draw();

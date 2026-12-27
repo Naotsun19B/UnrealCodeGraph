@@ -96,8 +96,10 @@ pub(super) fn run(
                 index::lookup_scope(&snapshot, &right, &name, Scope::Declarations)?,
             );
             let mut matches = rows(&comparison["before"])?;
+            let boundary = matches.len();
             matches.extend(rows(&comparison["after"])?);
-            let status = json!({"kind":"compare","changes":comparison["changes"]});
+            let status =
+                json!({"kind":"compare","changes":comparison["changes"],"boundary":boundary});
             return Ok(Update::Matches(status, matches));
         }
     };

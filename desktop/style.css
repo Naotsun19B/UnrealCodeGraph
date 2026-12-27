@@ -261,7 +261,7 @@ button:enabled:active { translate:0 var(--line) }
 }
 @media(max-width:480px) {
     .bar { padding-inline:var(--s6); gap:var(--s4) }
-    .bar svg { display:none }
+    .bar>svg { display:none }
     .bar .primary { padding-inline:var(--s8) }
     #modes { width:100%; display:grid; grid-template-columns:1fr 1fr }
     #status { margin:0 }
@@ -325,3 +325,13 @@ header button,#clearQuery { padding:var(--s6) }
 }
 @media(max-width:950px) { #widthGrip { display:none } }
 @media(max-width:480px) { #search .primary svg { display:none } }
+#evidence { padding:var(--s4) var(--s16); font:var(--meta); color:var(--text-secondary); overflow-wrap:anywhere }
+#evidence summary { cursor:pointer }
+#sideBySide { width:94vw }
+#sides { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--s12) }
+#sides h3 { font:var(--heading); padding-inline:var(--s12); overflow-wrap:anywhere }
+#sides select { width:100% }
+#sides pre { height:55vh }
+#sides .difference { background:var(--current); color:var(--text-primary); font-weight:600 }
+#sides .difference .gutter { color:var(--text-primary) }
+@media(max-width:690px) { #sides {grid-template-columns:1fr} #sides pre {height:30vh} }

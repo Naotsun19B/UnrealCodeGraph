@@ -93,7 +93,8 @@ fn serve(
                 .replace("/*MESSAGES*/", include_str!("messages.json"))
                 .replace("/*STYLE*/", include_str!("style.css"))
                 .replace("/*APP*/", include_str!("app.js"))
-                .replace("/*EXPLORER*/", include_str!("explorer.js")),
+                .replace("/*EXPLORER*/", include_str!("explorer.js"))
+                .replace("/*EVIDENCE*/", include_str!("evidence.js")),
         ),
         Ok(Some(command)) => {
             session.last = Instant::now();
@@ -189,6 +190,7 @@ mod tests {
             include_str!("index.html"),
             include_str!("app.js"),
             include_str!("explorer.js"),
+            include_str!("evidence.js"),
         ] {
             for key in keys.captures_iter(source) {
                 assert!(catalog.get(&key[1]).is_some(), "missing {}", &key[1]);

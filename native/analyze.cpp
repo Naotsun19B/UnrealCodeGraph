@@ -8,6 +8,7 @@
 #include <clang/Frontend/FrontendActions.h>
 #include <clang/Index/USRGeneration.h>
 #include <clang/Lex/Lexer.h>
+#include <clang/Lex/Preprocessor.h>
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/SHA256.h>
@@ -685,6 +686,115 @@ rust::String checkImports(
 	llvm::raw_string_ostream stream(output);
 	stream << Value(std::move(report));
 	return rust::String(output);
+}
+
+namespace
+{
+	/**
+	 * Retain only the requested main-file excerpt, never whole included headers.
+	 */
+	class ExpansionAction final : public clang::PreprocessorFrontendAction
+	{
+	public:
+		// Constructor.
+		ExpansionAction(llvm::json::Array& output, const unsigned first, const unsigned last)
+			: Output(output)
+			, First(first)
+			, Last(last)
+		{
+		}
+
+	private:
+		// PreprocessorFrontendAction interface.
+		void ExecuteAction() override
+		{
+			auto& processor = getCompilerInstance().getPreprocessor();
+			const auto& manager = processor.getSourceManager();
+			processor.EnterMainSourceFile();
+			clang::Token token;
+			unsigned previous = 0;
+			std::string text;
+			for (;;)
+			{
+				processor.Lex(token);
+				if (token.is(clang::tok::eof))
+				{
+					break;
+				}
+
+				const auto position = manager.getExpansionLoc(token.getLocation());
+				if (!manager.isWrittenInMainFile(position))
+				{
+					continue;
+				}
+
+				const auto line = manager.getSpellingLineNumber(position);
+				if (line > Last)
+				{
+					break;
+				}
+
+				if (line < First)
+				{
+					continue;
+				}
+
+				if (line != previous && previous != 0)
+				{
+					Output.push_back(llvm::json::Object{{"line", previous}, {"text", text}});
+					text.clear();
+				}
+				previous = line;
+				if (!text.empty())
+				{
+					text += ' ';
+				}
+				text += processor.getSpelling(token);
+			}
+			if (previous != 0)
+			{
+				Output.push_back(llvm::json::Object{{"line", previous}, {"text", text}});
+			}
+		}
+		// End of PreprocessorFrontendAction interface.
+
+	private:
+		// Borrowed for this invocation only.
+		llvm::json::Array& Output;
+
+		// Inclusive source range.
+		const unsigned First;
+
+		// Last source line to emit.
+		const unsigned Last;
+	};
+}
+
+rust::String expandLines(
+	const rust::Str path,
+	const rust::Str source,
+	const rust::Slice<const rust::String> arguments,
+	const uint32_t first,
+	const uint32_t last
+)
+{
+	std::vector<std::string> options{"-xc++"};
+	for (const auto& argument : arguments)
+	{
+		options.emplace_back(argument.data(), argument.size());
+	}
+
+	llvm::json::Array lines;
+	const bool success = clang::tooling::runToolOnCodeWithArgs(
+		std::make_unique<ExpansionAction>(lines, first, last),
+		llvm::StringRef(source.data(), source.size()),
+		options,
+		llvm::StringRef(path.data(), path.size())
+	);
+	std::string encoded;
+	llvm::raw_string_ostream stream(encoded);
+	stream << llvm::json::Value(llvm::json::Object{{"success", success}, {"lines", std::move(lines)}});
+	return rust::String(encoded);
 }
 
 rust::String analyze(

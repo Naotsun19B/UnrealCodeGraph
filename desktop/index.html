@@ -57,6 +57,7 @@
           <button id="zoomOut" data-aria="zoomOut">−</button><button id="zoomReset" data-aria="zoomReset">100%</button>
           <button id="zoomIn" data-aria="zoomIn">+</button><button id="fit" data-text="fit"></button>
           <button id="levels" data-text="levels" aria-expanded="false"></button>
+          <button id="svg">SVG</button><button id="png">PNG</button>
         </div><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" aria-expanded="true" aria-controls="graph" data-text="fold"></button></div>
       <div id="graph"><div id="canvas"><svg id="edges" aria-hidden="true"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
       <div id="tree" hidden></div>
@@ -72,12 +73,21 @@
           <div class="tools">
             <button id="more" data-text="more"></button><button id="copyCode" data-text="copyCode"></button>
             <button id="pair" data-text="pair"></button>
+            <button id="macroView" data-text="macroView"></button>
+            <button id="comparison" data-text="comparison" hidden></button>
           </div>
-        </div><pre id="code" tabindex="0" role="region" aria-labelledby="file"></pre>
+        </div>
+        <details id="evidence"><summary data-text="evidence"></summary><div id="reason"></div></details>
+        <pre id="code" tabindex="0" role="region" aria-labelledby="file"></pre>
       </section>
     </div>
   </div>
 </main>
+<dialog id="sideBySide" aria-labelledby="sideTitle">
+  <div class="pair"><h2 id="sideTitle"></h2><button id="closeSides" data-text="close"></button></div>
+  <p id="sideNote" role="status"></p>
+  <div id="sides"></div>
+</dialog>
 <dialog id="keyHelp" aria-labelledby="keyTitle">
   <div class="pair"><h2 id="keyTitle" data-text="shortcuts"></h2><button id="closeKeys" data-text="close"></button></div>
   <dl>
