@@ -304,3 +304,24 @@ button:enabled:active { translate:0 var(--line) }
 #managed { overflow-wrap:anywhere }
 #recentDb { width:100%; font:var(--meta) }
 @media(max-width:950px) {header {flex-wrap:wrap} #warning {flex-basis:100%}}
+button svg { width:var(--s16); height:var(--s16); fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; vertical-align:middle }
+button[data-text] svg { margin-right:var(--s4) }
+header button,#clearQuery { padding:var(--s6) }
+#keyHelp dl { display:grid; grid-template-columns:auto 1fr; gap:var(--s12) }
+#keyHelp dd { margin:0 }
+#keyHelp dt { color:var(--text-secondary) }
+#results { grid-template-rows:auto var(--s16) 1fr; gap:0 }
+#results:has(#map[hidden]) #heightGrip,#results:has(#graph[hidden]) #heightGrip { display:none }
+#results:has(#map:not([hidden]) #graph[hidden]) { grid-template-rows:auto 1fr; gap:var(--s16) }
+[role=separator] { display:grid; place-items:center; touch-action:none }
+[role=separator]::after { content:""; background:var(--border-strong); border-radius:var(--chip) }
+[role=separator]:is(:hover,:focus)::after { background:var(--text-secondary) }
+#heightGrip { cursor:row-resize }
+#heightGrip::after { width:var(--s32); height:var(--s4) }
+#widthGrip { cursor:col-resize }
+#widthGrip::after { height:var(--s32); width:var(--s4) }
+@media(min-width:951px) {
+    #split { grid-template-columns:minmax(var(--results-width),var(--result-percent,28%)) var(--s16) minmax(0,1fr); gap:0 }
+}
+@media(max-width:950px) { #widthGrip { display:none } }
+@media(max-width:480px) { #search .primary svg { display:none } }

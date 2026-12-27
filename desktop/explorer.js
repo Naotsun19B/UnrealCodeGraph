@@ -198,3 +198,74 @@ function levels(open) {
     }
 }
 byId("levels").onclick = () => levels(byId("tree").hidden);
+
+// Small original stroke icons share geometry across locales and system colors.
+const iconPaths = {
+    backNav:"M13 3 7 9l6 6M7 9h10", forwardNav:"M5 3l6 6-6 6M1 9h10",
+    keys:"M1 4h16v10H1zM4 7h1m3 0h1m3 0h1M5 11h8", clearQuery:"M4 4l10 10M4 14 14 4",
+    add:"M9 2v14M2 9h14", asset:"M9 1l8 8-8 8-8-8zM6 9h6",
+    zoomOut:"M3 9h12", zoomIn:"M9 3v12M3 9h12", open:"M11 2h5v5M16 2 8 10M8 3H2v13h13v-6",
+    prev:"M12 3 6 9l6 6", next:"M6 3l6 6-6 6", search:"M16 4v7H3m5-5-5 5 5 5"
+};
+function paintIcons() {
+    for (const [id,path] of Object.entries(iconPaths)) {
+        const control = id === "search" ? document.querySelector(".bar .primary") : byId(id);
+        const caption = control.dataset.text ? t(control.dataset.text).replace(/[＋◇↗↵]/g,"").trim() : "";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+        svg.setAttribute("viewBox","0 0 18 18");
+        svg.setAttribute("aria-hidden","true");
+        const stroke = document.createElementNS(svg.namespaceURI,"path");
+        stroke.setAttribute("d",path);
+        svg.append(stroke);
+        control.title = caption || control.getAttribute("aria-label");
+        control.replaceChildren(svg,caption);
+    }
+}
+let startedIndex = 0, startedSearch = 0;
+setInterval(() => {
+    const elapsed = started => t("elapsed",{seconds:Math.floor((Date.now()-started)/1000)});
+    if (byId("busy").open) byId("elapsed").textContent = elapsed(startedIndex);
+    if (searching && Date.now()-startedSearch > 700) {
+        byId("status").textContent = t("searching")+" · "+elapsed(startedSearch);
+    }
+},1000);
+byId("keys").onclick = () => byId("keyHelp").showModal();
+byId("closeKeys").onclick = () => byId("keyHelp").close();
+byId("resetLayout").onclick = () => {
+    byId("split").style.removeProperty("--result-percent");
+    viewport.style.height = "";
+    zoom(1);
+    byId("keyHelp").close();
+};
+
+// Keep keyboard and pointer resizing on the same bounded percentage scale.
+function splitter(id,horizontal) {
+    const grip = byId(id);
+    const container = byId(horizontal ? "map" : "split");
+    const min = horizontal ? 15 : 20, max = horizontal ? 55 : 60;
+    function resize(value) {
+        const size = Math.round(Math.max(min, Math.min(max,value)));
+        grip.setAttribute("aria-valuenow",size);
+        if (horizontal) viewport.style.height = size+"vh";
+        else container.style.setProperty("--result-percent",size+"%");
+    }
+    grip.setAttribute("aria-valuemin",min);
+    grip.setAttribute("aria-valuemax",max);
+    grip.setAttribute("aria-valuenow",horizontal ? 25 : 28);
+    grip.onpointerdown = event => {
+        grip.setPointerCapture(event.pointerId);
+        const bounds = container.getBoundingClientRect();
+        const top = viewport.getBoundingClientRect().top;
+        grip.onpointermove = move => resize(horizontal ? 100*(move.clientY-top)/innerHeight :
+            100*(move.clientX-bounds.left)/bounds.width);
+    };
+    grip.onlostpointercapture = () => grip.onpointermove = null;
+    grip.onkeydown = event => {
+        const keys = horizontal ? ["ArrowUp","ArrowDown"] : ["ArrowLeft","ArrowRight"];
+        if (!keys.includes(event.key)) return;
+        event.preventDefault();
+        resize(Number(grip.getAttribute("aria-valuenow")) + (event.key===keys[0] ? -4 : 4));
+    };
+}
+splitter("heightGrip",true);
+splitter("widthGrip",false);

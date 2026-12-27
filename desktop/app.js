@@ -27,6 +27,7 @@ function paintLanguage() {
     for (const item of document.querySelectorAll("[data-text]")) item.textContent = t(item.dataset.text);
     for (const item of document.querySelectorAll("[data-aria]")) item.setAttribute("aria-label",t(item.dataset.aria));
     for (const item of document.querySelectorAll("[data-placeholder]")) item.placeholder = t(item.dataset.placeholder);
+    paintIcons();
     choose(mode);
     recent(entries);
     const comparison = other.value;
@@ -97,7 +98,7 @@ function error(reason) {
     lastError = reason;
     byId("notice").hidden = !reason;
     const notice = byId("notice");
-    notice.textContent = reason ? describe(reason) : "";
+    notice.textContent = reason ? t("scanFailure") + " " + describe(reason) : "";
     if (reason?.operation === "search" && query.value.trim()) {
         notice.append(button(t("retry"), search));
     } else if (reason && reason.operation !== "blueprint" && !reason.operation) {
@@ -209,8 +210,14 @@ async function trySample() {
 
 function show(data) {
     if (data.progress != null) {
-        if (!byId("busy").open) byId("busy").showModal();
+        if (!byId("busy").open) {
+            startedIndex = Date.now();
+            byId("busy").showModal();
+        }
         const {phase,done,total} = data.progress;
+        const bar = byId("busy").querySelector("progress");
+        if (total) {bar.max = total; bar.value = done;}
+        else bar.removeAttribute("value");
         byId("progress").textContent = t(phase) + (total ? "  " + done.toLocaleString(locale) + " / " + total.toLocaleString(locale) : "");
         return;
     }
@@ -257,6 +264,7 @@ async function search() {
     byId("clearQuery").hidden = !query.value;
     const current = ++requestId;
     error("");
+    startedSearch = Date.now();
     searching = true;
     byId("results").hidden = true;
     byId("status").textContent = t("searching");
@@ -293,7 +301,7 @@ async function search() {
     else await preview(undefined);
 }
 function describeMatches(data) {
-    if (!data.count) byId("list").replaceChildren(el("p", t("noMatches"), "empty"));
+    if (!data.count) byId("list").replaceChildren(el("p", t("noMatches")+" "+t("emptyTip"), "empty"));
     const status = byId("status");
     status.textContent = statusText(data.status);
     status.prepend(el("span", t("matchesFound",{count:data.count}) + " · ", "srOnly"));
@@ -583,6 +591,22 @@ byId("exit").onclick = async () => {
 document.onpointerdown = () => document.body.classList.add("pointer");
 document.onkeydown = event => {
     document.body.classList.remove("pointer");
+    if (event.isComposing || document.querySelector("dialog[open]")) return;
+    if (event.altKey && ["ArrowLeft","ArrowRight"].includes(event.key)) {
+        event.preventDefault();
+        navigate(event.key === "ArrowLeft" ? -1 : 1);
+    }
+    if (event.key === "?" && !event.target.matches("input,select,textarea")) byId("keys").click();
+    if (event.key === "F3" && found?.count) {
+        event.preventDefault();
+        const id = ((selected < found.count ? selected : 0) + (event.shiftKey ? -1 : 1) + found.count) % found.count;
+        selectMatch(id);
+        byId("list").children[id].focus();
+    }
+    if (event.ctrlKey && event.key === "Enter" && found && !byId("open").disabled) {
+        event.preventDefault();
+        byId("open").click();
+    }
     if (event.ctrlKey && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         query.focus();

@@ -1,4 +1,13 @@
 {
+  "shortcuts": {"en":"Keyboard shortcuts","ja":"キーボードショートカット"},
+  "resizeGraph": {"en":"Resize graph","ja":"グラフの高さ"},
+  "resizeList": {"en":"Resize results","ja":"検索結果の幅"},
+  "resetLayout": {"en":"Reset layout","ja":"配置をリセット"},
+  "nextHit": {"en":"Next / previous match","ja":"次／前の候補"},
+  "elapsed": {"en":"{seconds} s elapsed","ja":"経過 {seconds} 秒"},
+  "trail": {"en":"Back / forward","ja":"戻る／進む"},
+  "emptyTip": {"en":"Try a shorter name, another index, or Calls.","ja":"短い名前、別の索引、または「呼び出し」をお試しください。"},
+  "scanFailure": {"en":"Could not complete this operation.","ja":"操作を完了できませんでした。"},
   "manage": {"en":"Manage","ja":"管理"},
   "manageTitle": {"en":"Manage index","ja":"索引の管理"},
   "recentDb": {"en":"Recent databases","ja":"最近開いた DB"},

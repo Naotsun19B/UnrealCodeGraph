@@ -40,7 +40,7 @@
   <footer><span><i></i> <span data-text="local"></span></span><button class="plain" id="exit" data-text="exit"></button></footer>
 </aside>
 <main>
-  <header><button id="backNav" data-aria="backNav" disabled>←</button><button id="forwardNav" data-aria="forwardNav" disabled>→</button><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
+  <header><button id="backNav" data-aria="backNav" disabled>←</button><button id="forwardNav" data-aria="forwardNav" disabled>→</button><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><button id="keys" data-aria="shortcuts"></button><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
   <form id="search" role="search" data-aria="symbol">
     <div class="bar"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
       <input id="query" aria-keyshortcuts="Control+k" data-placeholder="query" autocomplete="off" required data-aria="symbol">
@@ -61,8 +61,10 @@
       <div id="graph"><div id="canvas"><svg id="edges" aria-hidden="true"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
       <div id="tree" hidden></div>
     </section>
+    <div id="heightGrip" role="separator" tabindex="0" aria-orientation="horizontal" data-aria="resizeGraph"></div>
     <div id="split">
       <section class="matches"><div class="sectionTitle"><h2 data-text="results"></h2><small id="count"></small></div><div id="list"></div></section>
+      <div id="widthGrip" role="separator" tabindex="0" aria-orientation="vertical" data-aria="resizeList"></div>
       <section id="preview">
         <div class="sectionTitle"><h2 id="file"></h2><button id="copy" class="plain" data-text="copy"></button><button id="open" data-text="open"></button></div>
         <div class="fileTools">
@@ -76,6 +78,18 @@
     </div>
   </div>
 </main>
+<dialog id="keyHelp" aria-labelledby="keyTitle">
+  <div class="pair"><h2 id="keyTitle" data-text="shortcuts"></h2><button id="closeKeys" data-text="close"></button></div>
+  <dl>
+    <dt>Ctrl K</dt><dd data-text="skip"></dd>
+    <dt>Esc</dt><dd data-text="clearQuery"></dd>
+    <dt>Alt ← / →</dt><dd data-text="trail"></dd>
+    <dt>F3 / Shift F3</dt><dd data-text="nextHit"></dd>
+    <dt>Ctrl Enter</dt><dd data-text="open"></dd>
+    <dt>?</dt><dd data-text="shortcuts"></dd>
+  </dl>
+  <button id="resetLayout" data-text="resetLayout"></button>
+</dialog>
 <dialog id="manager" aria-labelledby="manageTitle">
   <div class="pair"><h2 id="manageTitle" data-text="manageTitle"></h2><button data-text="close" id="closeManager"></button></div>
   <h3 id="managed"></h3><p id="details"></p>
@@ -106,7 +120,7 @@
   <input id="filter" data-aria="filter" data-placeholder="filter" hidden>
   <div id="nodes"></div>
 </dialog>
-<dialog id="busy" aria-labelledby="busyTitle"><h2 id="busyTitle" data-text="indexing"></h2><progress aria-labelledby="busyTitle"></progress><p id="progress" role="status"></p><button id="cancel" data-text="stop"></button></dialog>
+<dialog id="busy" aria-labelledby="busyTitle"><h2 id="busyTitle" data-text="indexing"></h2><progress aria-labelledby="busyTitle"></progress><p id="progress" role="status"></p><p id="elapsed"></p><button id="cancel" data-text="stop"></button></dialog>
 <script type="application/json" id="messages">/*MESSAGES*/</script>
 <script>/*APP*/</script>
 </body></html>
