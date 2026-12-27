@@ -139,10 +139,10 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
         "tools/list" => {
             let mut tools = vec![json!({
                 "name":"inspect",
-                "description":concat!("Pass items=[{label,name}] for declarations. Set against to a ",
-                    "second label or calls=true for untyped call candidates. File indexes ",
-                    "start at zero. Prepend file_root when present. ",
-                    "Check source on fallback, using included source if sufficient."),
+                "description":concat!("Batch declarations by label,name. Add against for diff. ",
+                    "Use source=true for short definitions, plus calls=true only where callers ",
+                    "are needed. Call matches are candidates. Verify fallback with included ",
+                    "source if sufficient. Files: file_root + files[zero-based index]."),
                 "annotations":{"readOnlyHint":true},
                 "inputSchema":{"type":"object","required":["items"],"additionalProperties":false,
                     "properties":{"items":{"type":"array","minItems":1,"maxItems":inspect::MAX_ITEMS,
@@ -151,6 +151,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
                                 "label":{"type":"string","minLength":1},
                                 "name":{"type":"string","minLength":1},
                                 "against":{"type":"string","minLength":1},
+                                "source":{"type":"boolean"},
                                 "calls":{"type":"boolean"}
                             }}}}}
             })];

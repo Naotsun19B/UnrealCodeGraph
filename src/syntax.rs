@@ -573,6 +573,9 @@ impl Extractor<'_> {
                             json!(original[parameters.end_byte()..declarator.end_byte()].trim());
                         evidence["attributes"] = json!(self.metadata(node.start_byte()));
                         evidence["definition"] = json!(node.kind() == "function_definition");
+                        if node.kind() == "function_definition" {
+                            evidence["body_end"] = json!(node.end_byte());
+                        }
                         evidence["end"] = json!(declarator.end_byte());
                         self.facts.push(evidence);
                     } else if node.kind() == "field_declaration" {

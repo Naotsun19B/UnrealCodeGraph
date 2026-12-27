@@ -130,7 +130,8 @@ python packaging/package.py dist
 
 Packaging requires Python 3.11 or later. It builds a separate release binary, checks
 the package contents and creates a ZIP and SHA-256 file. The optional ignored test
-uses local installations specified by `UCG_UE58` and `UCG_UE59`.
+uses local installations specified by `UCG_UE58` and `UCG_UE59`. Set `UCG_UE57`
+to include the earlier API and missing-member cases.
 
 Original code is licensed under [MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.txt).
 Unreal Engine, project sources and indexes are supplied locally by the user.

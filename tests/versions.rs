@@ -23,6 +23,27 @@ fn compares_five_log_methods_and_reports_a_missing_version() -> Result<()> {
     }
 
     let connection = reader(&database)?;
+    if let Some(older) = std::env::var_os("UCG_UE57") {
+        let header =
+            PathBuf::from(older).join("Engine/Source/Runtime/Core/Public/Logging/StructuredLog.h");
+        refresh(&database, "5.7", &header, None)?;
+        for (method, line) in [("GetTextKey", 221), ("GetFormat", 197), ("SetFormat", 198)] {
+            let name = format!("UE::FLogRecord::{method}");
+            let comparison = compare(&connection, "5.7", "5.8", &name)?;
+            assert_eq!(
+                comparison["before"]["matches"][0]["line"], line,
+                "{comparison}"
+            );
+            assert_eq!(comparison["after"]["status"], "candidate");
+        }
+        for method in ["GetUtf8Format", "SetUtf8Format"] {
+            let name = format!("UE::FLogRecord::{method}");
+            let comparison = compare(&connection, "5.7", "5.8", &name)?;
+            assert_eq!(comparison["before"]["status"], "not_found_in_scope");
+            assert!(comparison["changes"].is_null());
+            assert_eq!(comparison["after"]["status"], "candidate");
+        }
+    }
     let cases = [
         ("GetTextKey", 227, 230, json!([])),
         ("GetFormat", 198, 200, json!(["return", "attributes"])),

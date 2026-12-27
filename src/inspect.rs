@@ -31,6 +31,10 @@ pub(super) struct Item {
     /// Search for syntactic call sites instead of declarations.
     #[serde(default, rename = "calls")]
     is_call_search: bool,
+
+    /// Request bounded, verified original call or definition spans.
+    #[serde(default, rename = "source")]
+    wants_source: bool,
 }
 
 impl FromStr for Item {
@@ -54,13 +58,23 @@ pub(super) fn is_valid(items: &[Item]) -> bool {
         })
 }
 
-/// Return only the original declaration span. Never use stale or unbounded file content.
-fn verified_signature(fact: &Value) -> Option<String> {
-    if fact["stale"] != false || fact["kind"] != "function" {
+/// Return the requested original span. Never use stale or unbounded file content.
+fn verified_span(fact: &Value, wants_source: bool) -> Option<String> {
+    if fact["stale"] != false
+        || !(fact["kind"] == "function" || wants_source && fact["kind"] == "call")
+    {
         return None;
     }
     let start = usize::try_from(fact["start"].as_u64()?).ok()?;
-    let end = usize::try_from(fact["end"].as_u64()?).ok()?;
+    let field = if wants_source && fact["definition"] == true {
+        "body_end"
+    } else {
+        "end"
+    };
+    let end = usize::try_from(fact[field].as_u64()?).ok()?;
+    if end.checked_sub(start)? > MAX_CHARS {
+        return None;
+    }
     let source = std::fs::read_to_string(fact["path"].as_str()?).ok()?;
     if blake3::hash(source.as_bytes()).to_hex().as_str() != fact["hash"].as_str()? {
         return None;
@@ -79,7 +93,7 @@ fn compact_signature(row: &mut Value, fact: &Value, is_multiple: bool) {
         return;
     }
     if is_multiple {
-        let Some(source) = verified_signature(fact) else {
+        let Some(source) = verified_span(fact, false) else {
             return;
         };
         fields.insert("source".into(), json!(source));
@@ -105,7 +119,7 @@ fn compact_signature(row: &mut Value, fact: &Value, is_multiple: bool) {
 }
 
 /// Preserve coordinates, ambiguity and verification flags while sharing paths across items.
-fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
+fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool, wants_source: bool) -> Value {
     let mut evidence = Vec::new();
     let mut fallback = super::needs_source(lookup);
     for fact in lookup["matches"].as_array().into_iter().flatten() {
@@ -161,7 +175,14 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool) -> Value {
         if fact["origin"] != lookup["label"] {
             row["origin"] = fact["origin"].clone();
         }
-        if brief {
+        if wants_source && let Some(source) = verified_span(fact, true) {
+            row["source"] = json!(source);
+            if brief && let Some(fields) = row.as_object_mut() {
+                for key in ["return", "parameters", "qualifiers"] {
+                    fields.remove(key);
+                }
+            }
+        } else if brief {
             compact_signature(&mut row, fact, lookup["status"] == "multiple");
         }
         evidence.push(row);
@@ -193,9 +214,38 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
         };
         let before = index::lookup_scope(connection, &item.label, name, scope)?;
         let Some(label) = &item.against else {
-            let mut summary = summarize(&before, &mut files, brief);
+            let mut summary = summarize(&before, &mut files, brief, item.wants_source);
             if item.is_call_search {
-                summary["matching"] = json!("spelling_only");
+                // A spelling search cannot establish that these sites call this definition.
+                // Supply a separate, bounded candidate only when the request opts into source.
+                if item.wants_source {
+                    let declarations = index::lookup_scope(
+                        connection,
+                        &item.label,
+                        &item.name,
+                        Scope::GraphDeclarations,
+                    )?;
+                    let candidate = &declarations["matches"][0];
+                    if declarations["status"] == "candidate"
+                        && candidate["definition"] == true
+                        && candidate["local_recovery"] != true
+                    {
+                        let mut evidence = summarize(&declarations, &mut files, brief, true);
+                        if evidence["matches"][0]["source"].is_string() {
+                            summary["definition_candidate"] = evidence["matches"][0].take();
+                        }
+                    }
+                }
+                if summary["matches"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| row["clang"].is_object())
+                {
+                    summary["matching"] = json!("spelling_with_clang");
+                } else {
+                    summary["matching"] = json!("spelling_only");
+                }
                 summary["fallback"] = json!(true);
             }
             results.push(summary);
@@ -203,8 +253,8 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
         };
         let after = index::lookup_scope(connection, label, &item.name, scope)?;
         let comparison = index::compare_evidence(before, after);
-        let left = summarize(&comparison["before"], &mut files, brief);
-        let right = summarize(&comparison["after"], &mut files, brief);
+        let left = summarize(&comparison["before"], &mut files, brief, item.wants_source);
+        let right = summarize(&comparison["after"], &mut files, brief, item.wants_source);
         let needs_source = left["fallback"] == true
             || right["fallback"] == true
             || comparison["changes"].is_null();
@@ -257,6 +307,36 @@ mod tests {
         assert_eq!(common_root(&files[..1]), None);
     }
 
+    /// A request for original text must never include a neighbor or an edited body.
+    #[test]
+    fn includes_only_verified_requested_source() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("check.cpp");
+        let database = directory.path().join("test.db");
+        let body = "int Result(){return 42;}";
+        std::fs::write(&path, format!("{body} int Caller(){{return Result();}}"))?;
+        index::refresh(&database, "demo", &path, None)?;
+        let connection = index::reader(&database)?;
+        let items = [false, true].map(|is_call_search| Item {
+            label: "demo".into(),
+            name: "Result".into(),
+            against: None,
+            is_call_search,
+            wants_source: true,
+        });
+        let result = batch(&connection, &items, true)?;
+        assert_eq!(result["results"][0]["matches"][0]["source"], body);
+        assert_eq!(result["results"][1]["matches"][0]["source"], "Result()");
+        assert_eq!(result["results"][1]["definition_candidate"]["source"], body);
+        assert_eq!(result["results"][1]["fallback"], true);
+        std::fs::write(&path, "int Result(){return 10;}")?;
+        let stale = batch(&connection, &items, true)?;
+        assert_eq!(stale["fallback"], true);
+        assert!(stale["results"][0]["matches"][0].get("source").is_none());
+        assert!(stale["results"][1].get("definition_candidate").is_none());
+        Ok(())
+    }
+
     /// Limit broad matches without mistaking a sample for complete coverage.
     #[test]
     fn bounds_declarations_and_calls_without_losing_truncation() -> Result<()> {
@@ -276,6 +356,7 @@ mod tests {
             label: "demo".into(),
             against: None,
             is_call_search,
+            wants_source: false,
         });
         let output = batch(&connection, &items, true)?;
         for position in 0..2 {
@@ -301,6 +382,7 @@ mod tests {
             label: "sample".to_owned(),
             against: None,
             is_call_search: false,
+            wants_source: false,
         });
         let output = batch(&connection, &items, true)?;
         let results = &output["results"];

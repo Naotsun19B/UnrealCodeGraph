@@ -164,7 +164,14 @@ argument names in the table. For `inspect`, pass a single arguments object.
 {"items":[{"label":"game","name":"Actor::Run"},{"label":"game","name":"Run","calls":true},{"label":"old","against":"new","name":"Actor::Run"}]}
 ```
 
-Use either `calls` or `against` per item. Calls match spelling only.
+Use either `calls` or `against` per item. Calls start with spelling matches and
+retain available Clang evidence. A truncated sample contains at most eight matches
+per label and does not establish coverage. Add `"source":true` to an item for a
+hash-verified call expression or short definition (up to 512 UTF-8 bytes).
+With `calls`, a single short definition may appear as `definition_candidate`.
+It is independent evidence and does not confirm the runtime target.
+Refresh older indexes for definition spans. Check the file if only a signature
+is available. Client requests for original text may send code to a model provider.
 File indexes start at zero. Prepend `file_root` when present to each path in
 `files`. Brief results can include a compact signature or hash-checked source.
 Keep the fallback, staleness, recovery and ambiguity indicators when summarizing.
