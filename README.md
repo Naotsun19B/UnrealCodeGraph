@@ -13,7 +13,8 @@ The browser, command line and read-only MCP server share a local SQLite index.
 1. Extract the **entire Windows x64 ZIP** to a writable folder. Keep `bin` and `lib` together.
    Double-click `bin\ucg-desktop.exe`. The interface opens in your default browser.
    This example requires no Unreal installation, compiler or separate server.
-2. Choose **Add index** → **Browse…** and select [examples/Movement.cpp](examples/Movement.cpp).
+2. In an empty workspace, **Try Movement.cpp** indexes the sample and opens the
+   search in step 3. To set your own label, choose **Add index** → **Browse…** and select [examples/Movement.cpp](examples/Movement.cpp).
    Enter `GameEditor` as the label and choose **Create index**.
 3. In **Declarations**, search for `SimulateMovement`. The center node opens the
    definition on line 10. Select **Movement.cpp:19** under **TickComponent** to
@@ -55,6 +56,21 @@ common Unreal macros. Graph edges are syntax matches. Overloads, unrelated
 methods with the same name, build conditions and parser recovery can affect
 the results. A missing match cannot prove that an API was removed.
 
+### Explore the evidence
+
+- Choose a definition by signature to see calls in that body. Drag the graph to pan,
+  use Ctrl+wheel to zoom and expand calls up to four levels. SVG and PNG capture
+  the current graph page. A Blueprint link matches a name in the last inspected asset.
+- Use Alt+Left and Alt+Right to revisit searches. Press **?** outside text fields
+  for shortcuts. Drag the dividers or focus them and use the arrow keys.
+- Expand the source excerpt, copy code or switch to a unique indexed header or
+  implementation with the same file stem. **Compare** aligns excerpts from two
+  selected candidates. Check the evidence and file locations before inferring a change.
+- **Macro expansion** uses standalone Clang without UBT definitions or project
+  include paths. Missing headers and conditional code can change the output.
+- Manage labels in the sidebar to check freshness, rename an index or remove it.
+  Removing an index leaves the source files intact.
+
 ## Use the CLI and MCP
 
 The browser defaults to `%USERPROFILE%\.unrealcodegraph\workspace.db`.
@@ -89,7 +105,7 @@ before using it on a project. Check the original source when `fallback` is true.
 ## Local data and privacy
 
 - The browser uses a random port on `127.0.0.1`. Keep the session URL private.
-- Language, theme and the last 30 distinct searches per database are stored under
+- Language, theme, editor, up to eight recent database paths and the last 30 distinct searches per database are stored under
   `%USERPROFILE%\.unrealcodegraph`. **Clear** removes the current database's history.
 - Open only trusted files and indexes. Databases can contain absolute paths,
   source excerpts and build settings. Keep them out of source control and use
