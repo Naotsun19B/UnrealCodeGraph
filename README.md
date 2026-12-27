@@ -29,6 +29,10 @@ In the sidebar, **System** follows changes to the OS theme. Choose **Light** or
 **Dark** to keep a fixed theme across launches. The [light theme](examples/explorer-en-light.png)
 uses a separate palette for C++ syntax and Unreal macros.
 
+The first Tab stop lets you skip the sidebar and go straight to search.
+When the graph is wider than the window, it opens on the selected function.
+Scroll horizontally to explore callers and callees.
+
 ## Explore a project
 
 Use **Add index** for a `.uproject`, `.uplugin`, C++ file or a pasted folder path.
@@ -38,7 +42,7 @@ existing trusted database. **Refresh** updates the selected label after edits.
 
 | Goal | In the browser |
 | --- | --- |
-| Locate a declaration | Press Ctrl+K, enter a name such as `SButton::FArguments::Text` and press Enter. |
+| Locate a declaration | Press Ctrl+K, enter a name such as `SButton::FArguments::Text` and press Enter. Press Escape in the search field or click × to clear the query without deleting history. |
 | Follow calls | In **Declarations**, select a function. Select names in the graph to explore related functions. **Calls** lists sites by spelling. |
 | Find related code | **Related** shows candidates such as delegate operations and inheritance. |
 | Compare two versions | Index both versions in one database. Choose **Compare** and select the second label. |
