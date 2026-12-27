@@ -1,9 +1,20 @@
 <!doctype html>
-<html lang="en" data-language="__LANGUAGE__">
+<html lang="en" data-language="__LANGUAGE__" data-preference="__THEME__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UnrealCodeGraph</title>
+<script>
+    // Resolve the saved preference before the stylesheet can paint the page.
+    const themeState = document.documentElement.dataset;
+    const systemDark = matchMedia("(prefers-color-scheme: dark)");
+    function applyTheme() {
+        themeState.theme = themeState.preference === "system"
+            ? (systemDark.matches ? "dark" : "light") : themeState.preference;
+    }
+    applyTheme();
+    systemDark.addEventListener("change", applyTheme);
+</script>
 <style>/*STYLE*/</style>
 </head>
 <body>
@@ -18,6 +29,12 @@
   <hr>
   <div class="caption"><span data-text="history"></span> <button id="clear" class="plain" data-text="clear"></button></div>
   <div id="history"></div>
+  <div class="themeLabel" id="themeTitle" data-text="theme"></div>
+  <div id="themes" role="group" aria-labelledby="themeTitle">
+    <button value="system" data-text="system"></button>
+    <button value="light" data-text="light"></button>
+    <button value="dark" data-text="dark"></button>
+  </div>
   <footer><span><i></i> <span data-text="local"></span></span><button class="plain" id="exit" data-text="exit"></button></footer>
 </aside>
 <main>

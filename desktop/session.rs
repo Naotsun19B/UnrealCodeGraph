@@ -22,6 +22,15 @@ const HISTORY_LIMIT: usize = 30;
 /// Browser ports change at every startup, so store this outside browser storage.
 const LANGUAGE_FILE: &str = "ui-language";
 
+/// Desktop color preference across workspaces.
+const THEME_FILE: &str = "ui-theme";
+
+/// Browser setting key and operation.
+const THEME: &str = "theme";
+
+/// Preferences safe to embed directly in the page.
+const THEMES: [&str; 3] = ["system", "dark", "light"];
+
 /// Only results from the current query can be opened in another application.
 pub(super) struct Session {
     /// Current local index.
@@ -75,6 +84,16 @@ impl Session {
             Ok("en") => "en",
             _ => "",
         }
+    }
+
+    /// Only embed allowlisted values in the initial document, even after manual edits.
+    pub(super) fn theme(&self) -> &'static str {
+        let saved_theme = std::fs::read_to_string(self.directory.join(THEME_FILE));
+        THEMES
+            .iter()
+            .copied()
+            .find(|theme| saved_theme.as_deref().ok() == Some(*theme))
+            .unwrap_or(THEMES[0])
     }
 
     /// Do not abandon a transaction while a background job is running.
@@ -158,6 +177,14 @@ impl Session {
     pub(super) fn handle(&mut self, command: &Value) -> Result<Value> {
         let text = |key: &str| command[key].as_str().unwrap_or_default().trim();
         let operation = text("op");
+
+        if operation == THEME {
+            let theme = text(THEME);
+            ensure!(THEMES.contains(&theme), "preference");
+            std::fs::write(self.directory.join(THEME_FILE), theme).context("preference")?;
+            return Ok(json!({}));
+        }
+
         if operation == "language" {
             let language = text("language");
             ensure!(matches!(language, "en" | "ja"), "preference");
@@ -447,6 +474,27 @@ fn editor_url(editor: &str, path: &str, line: u64) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing or invalid setting follows the OS. Rejected commands preserve the last choice.
+    #[test]
+    fn persists_valid_themes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let session = || Session::new(directory.path().join("game.db"), directory.path().into());
+        assert_eq!(session().theme(), "system");
+        for theme in ["dark", "system", "light"] {
+            session().handle(&json!({"op":"theme","theme":theme}))?;
+            assert_eq!(session().theme(), theme);
+        }
+        assert!(
+            session()
+                .handle(&json!({"op":"theme","theme":"bad"}))
+                .is_err()
+        );
+        assert_eq!(session().theme(), "light");
+        std::fs::write(directory.path().join(THEME_FILE), "<invalid>")?;
+        assert_eq!(session().theme(), "system");
+        Ok(())
+    }
 
     /// A new port or workspace should preserve the explicit language, independent of history.
     #[test]

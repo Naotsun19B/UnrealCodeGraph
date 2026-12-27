@@ -46,6 +46,21 @@ function paintLanguage() {
     if (lastError) error(lastError);
     for (const field of document.querySelectorAll("input[required]")) field.setCustomValidity("");
 }
+function markTheme() {
+    for (const item of byId("themes").children) {
+        item.setAttribute("aria-pressed", item.value === themeState.preference);
+    }
+}
+markTheme();
+for (const item of byId("themes").children) {
+    item.onclick = async () => {
+        themeState.preference = item.value;
+        applyTheme();
+        markTheme();
+        await api("theme", {theme:item.value});
+    };
+}
+
 language.onchange = async () => {
     locale = language.value;
     paintLanguage();
@@ -236,7 +251,10 @@ function graph(data, page = 0) {
             const meta = button(title + (location ? " · " + location : ""), () => preview(id), "location");
             meta.title = row ? t("previewLocation",{location}) : title;
             meta.disabled = !row;
-            if (row) meta.dataset.id = id;
+            if (row) {
+                meta.dataset.id = id;
+                meta.classList.toggle("active", id === selected);
+            }
             node.append(symbol,meta);
             container.append(node);
         }
@@ -286,10 +304,11 @@ function highlight(block, line, comment) {
         else if (/^["']/.test(value)) kind = "string";
         else if (/^\.?\d/.test(value)) kind = "number";
         else if (keywords.has(value)) kind = "keyword";
+        else if (value === "TCHAR") kind = "type";
         else if (/^#|^[A-Z][A-Z0-9_]+$/.test(value)) kind = "macro";
         else if (/^[\p{L}_]/u.test(value)) {
             if (/^\s*\(/.test(line.slice(tokens.lastIndex))) kind = "function";
-            else if (/^[AFIETUS][A-Z]/.test(value) || line.startsWith("::", tokens.lastIndex)) kind = "type";
+            else if (/^[AFIETUS][A-Z]|^(?:u?int(?:8|16|32|64)|size_t)$/.test(value) || line.startsWith("::", tokens.lastIndex)) kind = "type";
         } else if (value.trim()) kind = "punct";
         block.append(kind ? el("span", value, kind) : document.createTextNode(value));
         if (value.startsWith("/*") && !value.slice(2).endsWith("*/")) return true;
@@ -322,7 +341,11 @@ async function preview(id) {
         comment = highlight(block, match[3], comment);
         code.append(block);
     }
-    code.scrollTop = (code.querySelector(".target")?.getBoundingClientRect().top || 0) - code.getBoundingClientRect().top + code.scrollTop - 75;
+    const target = code.querySelector(".target");
+    if (target) {
+        const offset = target.getBoundingClientRect().top - code.getBoundingClientRect().top;
+        code.scrollTop += offset - 4 * target.offsetHeight;
+    }
     code.scrollLeft = 0;
 }
 async function heartbeat() {

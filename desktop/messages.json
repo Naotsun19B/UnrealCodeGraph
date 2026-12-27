@@ -1,4 +1,8 @@
 {
+  "theme": {"en":"Theme","ja":"テーマ"},
+  "system": {"en":"System","ja":"OS追従"},
+  "light": {"en":"Light","ja":"ライト"},
+  "dark": {"en":"Dark","ja":"ダーク"},
   "workspace": {"en":"Workspace","ja":"ワークスペース"},
   "db": {"en":"Open DB","ja":"DB を開く"},
   "scope": {"en":"Index to search","ja":"検索対象"},
@@ -117,6 +121,6 @@
   "changedFile": {"en":"The source changed after indexing. Refresh the index.","ja":"索引作成後に内容が変わりました。索引を更新してください。"},
   "failure": {"en":"Operation failed. Details — {details}","ja":"操作に失敗しました。詳細　{details}"},
   "invalidAsset": {"en":"Could not read this Blueprint. Check the file and package version. Details — {details}","ja":"Blueprint を読み込めません。ファイルとパッケージのバージョンを確認してください。詳細　{details}"},
-  "preference": {"en":"Could not save the language preference.","ja":"表示言語を保存できませんでした。"},
+  "preference": {"en":"Could not save the preference.","ja":"設定を保存できませんでした。"},
   "required": {"en":"Fill in this field.","ja":"この項目を入力してください。"}
 }

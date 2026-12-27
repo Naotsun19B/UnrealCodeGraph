@@ -89,6 +89,7 @@ fn serve(
             "text/html",
             include_str!("index.html")
                 .replace("__LANGUAGE__", session.language())
+                .replace("__THEME__", session.theme())
                 .replace("/*MESSAGES*/", include_str!("messages.json"))
                 .replace("/*STYLE*/", include_str!("style.css"))
                 .replace("/*APP*/", include_str!("app.js")),
