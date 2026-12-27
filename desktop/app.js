@@ -90,6 +90,10 @@ async function api(op, args = {}) {
 }
 function recent(items) {
     entries = items;
+    if (!items.length) {
+        byId("history").replaceChildren(el("p", t("noHistory"), "empty"));
+        return;
+    }
     byId("history").replaceChildren(...entries.map(entry => {
         const item = button(entry.name, () => {
             label.value = entry.label;
@@ -106,6 +110,7 @@ function recent(items) {
     }));
 }
 function choose(key) {
+    const restoreFocus = byId("modes").contains(document.activeElement);
     mode = key;
     byId("modes").replaceChildren(...modes.map(id =>
         button(t(id), () => {
@@ -113,6 +118,8 @@ function choose(key) {
             if (query.value.trim() && (id !== "compare" || other.value)) search();
             else resetView();
         }, id === key ? "active" : "")));
+    for (const tab of byId("modes").children) tab.setAttribute("aria-pressed", tab.classList.contains("active"));
+    if (restoreFocus) byId("modes").querySelector(".active").focus();
     other.hidden = key !== "compare";
 }
 function resetView() {
@@ -158,11 +165,12 @@ function show(data) {
     recent(data.history);
     reset();
 }
-function jump(name) {
+async function jump(name) {
     query.setCustomValidity("");
     query.value = name.split(/->|\./).pop();
     choose("declarations");
-    search();
+    await search();
+    if (document.activeElement === document.body) query.focus();
 }
 async function search() {
     const current = ++requestId;
@@ -177,7 +185,6 @@ async function search() {
     recent(data.history);
     byId("welcome").hidden = true;
     byId("results").hidden = false;
-    describeMatches(data);
     byId("list").replaceChildren(...data.rows.slice(0,data.count).map((row,id) => {
         const item = button(row.name, () => preview(id), "entry");
         item.title = row.name;
@@ -185,17 +192,19 @@ async function search() {
         item.append(el("small", row.origin + "  ·  " + row.path.split("/").pop() + ":" + row.line));
         return item;
     }));
+    describeMatches(data);
     byId("map").hidden = !data.graph;
     if (data.graph) graph(data.graph);
     await preview(data.count ? 0 : data.graph?.incoming[0]);
 }
 function describeMatches(data) {
+    if (!data.count) byId("list").replaceChildren(el("p", t("noMatches"), "empty"));
     byId("status").textContent = statusText(data.status);
     byId("count").textContent = t("count", {count:data.count});
 }
 function graph(data, page = 0) {
     graphPage = page;
-    const size = 3;
+    const size = 6;
     const pages = Math.ceil(Math.max(data.incoming.length, data.outgoing.length) / size);
     byId("pager").hidden = pages < 2;
     byId("page").textContent = (page + 1) + " / " + pages;
@@ -216,19 +225,19 @@ function graph(data, page = 0) {
             const row = found.rows[id];
             const name = key === "focus" ? data.name : key === "incoming" ? row.caller : row.name;
             const node = el("div",null,"node");
-            const view = button("", () => preview(id), "name plain");
-            view.append(el("span", name, "symbol"));
-            view.classList.toggle("active", selected === id);
-            view.title = name;
-            view.disabled = !row;
-            if (row) view.dataset.id = id;
-            view.append(el("small", title + (row ? "  ·  L" + row.line : "")));
-            node.append(el("em",key === "focus" ? "◎" : "ƒ"),view);
-            if (key !== "focus") {
-                const link = button("→", () => jump(name), "jump");
-                link.title = t("jump",{name});
-                node.append(link);
-            }
+            const focus = key === "focus";
+            const symbol = button(name, focus ? () => preview(id) : () => jump(name), "symbol");
+            symbol.title = focus ? name : t("jump",{name});
+            symbol.disabled = focus && !row;
+            const badge = el("span","f","badge");
+            badge.setAttribute("aria-hidden","true");
+            symbol.prepend(badge);
+            const location = row ? row.path.split(/[\\/]/).pop() + ":" + row.line : "";
+            const meta = button(title + (location ? " · " + location : ""), () => preview(id), "location");
+            meta.title = row ? t("previewLocation",{location}) : title;
+            meta.disabled = !row;
+            if (row) meta.dataset.id = id;
+            node.append(symbol,meta);
             container.append(node);
         }
     }
@@ -248,13 +257,46 @@ function draw() {
         const mid = (start+end)/2;
         const curve = document.createElementNS(svg.namespaceURI,"path");
         curve.setAttribute("d","M"+start+" "+from+" C"+mid+" "+from+" "+mid+" "+to+" "+(end-2)+" "+to+" m-6 -4 l6 4 -6 4");
-        curve.setAttribute("stroke","#8f85df");
-        curve.setAttribute("stroke-width","1.6");
-        curve.setAttribute("fill","none");
+        curve.classList.add("connected");
         svg.append(curve);
     }
 }
 new ResizeObserver(draw).observe(byId("canvas"));
+// Highlight the displayed excerpt only. Source text must never become HTML.
+const keywords = new Set((
+    "alignas auto bool break case catch char class constexpr const consteval constinit continue decltype default " +
+    "delete do double else enum explicit extern false float for friend if inline int long mutable namespace new " +
+    "noexcept nullptr operator override private protected public return short signed sizeof static static_cast " +
+    "struct switch template this throw true try typedef typename union unsigned using virtual void volatile while"
+).split(" "));
+
+function highlight(block, line, comment) {
+    const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|#\s*\w+|(?:0x[\da-f]+|0b[01]+|(?:\d[\d']*\.?\d*|\.\d+)(?:e[+-]?\d+)?)[ful]*|[\p{L}_][\p{L}\p{N}_]*|\s+|./giuy;
+    if (comment) {
+        const end = line.indexOf("*/");
+        block.append(el("span", end < 0 ? line : line.slice(0, end + 2), "comment"));
+        if (end < 0) return true;
+        tokens.lastIndex = end + 2;
+    }
+    let match;
+    while ((match = tokens.exec(line))) {
+        const value = match[0];
+        let kind;
+        if (value.startsWith("/*") || value.startsWith("//")) kind = "comment";
+        else if (/^["']/.test(value)) kind = "string";
+        else if (/^\.?\d/.test(value)) kind = "number";
+        else if (keywords.has(value)) kind = "keyword";
+        else if (/^#|^[A-Z][A-Z0-9_]+$/.test(value)) kind = "macro";
+        else if (/^[\p{L}_]/u.test(value)) {
+            if (/^\s*\(/.test(line.slice(tokens.lastIndex))) kind = "function";
+            else if (/^[AFIETUS][A-Z]/.test(value) || line.startsWith("::", tokens.lastIndex)) kind = "type";
+        } else if (value.trim()) kind = "punct";
+        block.append(kind ? el("span", value, kind) : document.createTextNode(value));
+        if (value.startsWith("/*") && !value.slice(2).endsWith("*/")) return true;
+    }
+    return false;
+}
+
 async function preview(id) {
     const current = ++previewId;
     const row = found.rows[id], code = byId("code");
@@ -271,11 +313,13 @@ async function preview(id) {
     if (current !== previewId) return;
     if (result.error) {sourceError = result.error;code.textContent = describe(sourceError);return;}
     byId("open").disabled = false;
+    let comment = false;
     for (const line of result.source.split("\r\n")) {
         const match = line.match(/^([> ]) +(\d+)  (.*)$/);
         if (!match) continue;
         const block = el("div",null,match[1] === ">" ? "target" : "");
-        block.append(el("span",match[2]),document.createTextNode(match[3]));
+        block.append(el("span",match[2],"gutter"));
+        comment = highlight(block, match[3], comment);
         code.append(block);
     }
     code.scrollTop = (code.querySelector(".target")?.getBoundingClientRect().top || 0) - code.getBoundingClientRect().top + code.scrollTop - 75;
@@ -388,7 +432,9 @@ byId("exit").onclick = async () => {
     clearTimeout(timer);
     document.body.replaceChildren(el("main",t("ended")));
 };
+document.onpointerdown = () => document.body.classList.add("pointer");
 document.onkeydown = event => {
+    document.body.classList.remove("pointer");
     if (event.ctrlKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         query.focus();
