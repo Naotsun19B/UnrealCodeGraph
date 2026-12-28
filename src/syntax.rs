@@ -335,11 +335,55 @@ struct Extractor<'a> {
     /// Only files with parser errors need per-declaration recovery information.
     has_errors: bool,
 
+    /// Plain local declarations already visited, keyed by lexical block and variable.
+    locals: BTreeMap<(usize, &'a str), &'a str>,
+
     /// Candidate graph for this file.
     facts: Vec<Value>,
 }
 
-impl Extractor<'_> {
+impl<'a> Extractor<'a> {
+    /// Record only a single explicitly typed local, never an alias inferred from a value.
+    fn remember_local(&mut self, node: Node, declarator: Node) {
+        let Some(block) = node
+            .parent()
+            .filter(|parent| parent.kind() == "compound_statement")
+        else {
+            return;
+        };
+        let Some(kind) = node.child_by_field_name("type") else {
+            return;
+        };
+        if node.has_error()
+            || !matches!(kind.kind(), "type_identifier" | "qualified_identifier")
+            || declarator.kind() != "identifier"
+        {
+            return;
+        }
+        self.locals.insert(
+            (block.start_byte(), &self.source[declarator.byte_range()]),
+            &self.source[kind.byte_range()],
+        );
+    }
+
+    /// A local type is a ranking hint, not evidence of overload resolution or dispatch.
+    fn receiver_type(&self, function: Node) -> Option<&'a str> {
+        if function.kind() != "field_expression" || self.locals.is_empty() {
+            return None;
+        }
+        let receiver = function.child_by_field_name("argument")?;
+        if receiver.kind() != "identifier" {
+            return None;
+        }
+        let mut block = function.parent()?;
+        while block.kind() != "compound_statement" {
+            block = block.parent()?;
+        }
+        self.locals
+            .get(&(block.start_byte(), &self.source[receiver.byte_range()]))
+            .copied()
+    }
+
     /// Collect adjacent metadata, stopping at intervening source tokens.
     fn metadata(&self, start: usize) -> Vec<&str> {
         let mut result = Vec::new();
@@ -578,6 +622,8 @@ impl Extractor<'_> {
                         }
                         evidence["end"] = json!(declarator.end_byte());
                         self.facts.push(evidence);
+                    } else if node.kind() == "declaration" {
+                        self.remember_local(node, declarator);
                     } else if node.kind() == "field_declaration" {
                         evidence["name"] = json!(qualified(text(declarator)));
                         evidence["kind"] = json!("field");
@@ -591,6 +637,9 @@ impl Extractor<'_> {
                     evidence["kind"] = json!("call");
                     evidence["caller"] = json!(owner);
                     evidence["name"] = json!(text(function));
+                    if let Some(receiver) = self.receiver_type(function) {
+                        evidence["receiver_type"] = json!(receiver);
+                    }
                     if let Some((receiver, action)) = event_action(text(function)) {
                         let mut event = evidence.clone();
                         event["name"] = json!(receiver);
@@ -715,6 +764,43 @@ pub(crate) fn parser() -> Result<Parser> {
     Ok(parser)
 }
 
+/// Recover a single initializer slot split between two comma-terminated constants.
+/// Calls, declarations and nested directives must retain their own branch evidence.
+fn recover_slots(parser: &mut Parser, masked: &str) -> Option<tree_sitter::Tree> {
+    static SLOT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^[ \t]*#[ \t]*if(?:n?def)?[ \t]+[^\r\n\\/*]+\r?\n",
+            r"[ \t]*&?[ \t]*\w+(?:::\w+)*[ \t]*,[ \t]*\r?\n",
+            r"[ \t]*#[ \t]*else[ \t]*\r?\n",
+            r"[ \t]*&?[ \t]*\w+(?:::\w+)*[ \t]*,[ \t]*\r?\n",
+            r"[ \t]*#[ \t]*endif[ \t]*(?://[^\r\n]*)?\r?$",
+        ))
+        .expect("conditional initializer slot")
+    });
+    let slots = SLOT.find_iter(masked).collect::<Vec<_>>();
+    if slots.is_empty() {
+        return None;
+    }
+
+    // A neutral element preserves list boundaries without selecting a build configuration.
+    let mut input = masked.as_bytes().to_vec();
+    for slot in &slots {
+        blank_macro(&mut input[slot.range()]);
+        input[slot.start()..slot.start() + 2].copy_from_slice(b"0,");
+    }
+    let tree = parser.parse(input, None)?;
+    let root = tree.root_node();
+    if root.has_error()
+        || !slots.iter().all(|slot| {
+            root.descendant_for_byte_range(slot.start(), slot.end())
+                .is_some_and(|node| node.kind() == "initializer_list")
+        })
+    {
+        return None;
+    }
+    Some(tree)
+}
+
 /// Extract facts while preserving syntax recovery as a coverage warning.
 pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, bool)> {
     let mut masked = source.as_bytes().to_vec();
@@ -742,12 +828,19 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
     let macros = declarations(source, &mut masked);
     let masked = String::from_utf8(masked)?;
     let tree = parser.parse(&masked, None).context("parser cancelled")?;
+    let has_errors = tree.root_node().has_error();
+    let tree = if has_errors && masked.contains('#') {
+        recover_slots(parser, &masked).unwrap_or(tree)
+    } else {
+        tree
+    };
     let mut extractor = Extractor {
         source,
         masked: &masked,
         attributes,
         macros,
-        has_errors: tree.root_node().has_error(),
+        has_errors,
+        locals: BTreeMap::new(),
         facts: Vec::new(),
     };
     extractor.walk(tree.root_node());
@@ -791,7 +884,7 @@ pub(crate) fn extract(parser: &mut Parser, source: &str) -> Result<(Vec<Value>, 
             fact["owner_api_macro"] = json!(token);
         }
     }
-    Ok((extractor.facts, tree.root_node().has_error()))
+    Ok((extractor.facts, has_errors))
 }
 
 /// Evaluate a small, documented set of guards. All other expressions stay unknown.
@@ -897,6 +990,70 @@ pub(crate) fn dependencies(source: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Neutral placeholders must be confined to simple initializer slots.
+    #[test]
+    fn leaves_conditional_arguments_and_executable_branches_intact() -> Result<()> {
+        let mut parser = parser()?;
+        let args = "void F(){ G(\n#if X\nA,\n#else\nB,\n#endif\n C); }";
+        assert!(recover_slots(&mut parser, args).is_none());
+        let calls = "int a[]={\n#if X\nA(),\n#else\nB(),\n#endif\n C};";
+        assert!(recover_slots(&mut parser, calls).is_none());
+        Ok(())
+    }
+
+    /// A conditional callback slot cannot absorb a sibling namespace member.
+    #[test]
+    fn keeps_definitions_after_conditional_initializer_slots() -> Result<()> {
+        let source = r#"namespace Demo::Audio {
+namespace Detail {
+void Fill() {
+    queue.Add({E::A, TEXT("A"),
+#if HAS_SOUND
+        &Play,
+#else
+        nullptr,
+#endif // HAS_SOUND
+        {A, B, C, D}, true, Policy,});
+    queue.Add({E::B, TEXT("B"),
+#if HAS_SOUND
+        &Stop,
+#else
+        nullptr,
+#endif // HAS_SOUND
+        {A, B, C, D}, true, Policy,});
+}
+void Next() {}
+}
+void Mixer::Open() { Start(); }
+void Mixer::Close() {}
+}"#;
+        let (facts, has_errors) = extract(&mut parser()?, source)?;
+        assert!(has_errors);
+        let windows = source.replace('\n', "\r\n");
+        let (windows_facts, _) = extract(&mut parser()?, &windows)?;
+        assert!(windows_facts.iter().any(
+            |fact| fact["name"] == "Start" && fact["start"] == windows.find("Start()").unwrap()
+        ));
+        let names = facts
+            .iter()
+            .filter(|fact| fact["definition"] == true)
+            .filter_map(|fact| fact["name"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Demo::Audio::Detail::Fill",
+                "Demo::Audio::Detail::Next",
+                "Demo::Audio::Mixer::Open",
+                "Demo::Audio::Mixer::Close"
+            ]
+        );
+        assert!(facts.iter().any(|fact| fact["name"] == "Start"
+            && fact["caller"] == "Demo::Audio::Mixer::Open"
+            && fact["line"] == 21));
+        Ok(())
+    }
 
     /// Keep unbinding and invocation separate from registrations.
     #[test]

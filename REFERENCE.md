@@ -169,6 +169,13 @@ Each item may specify either `calls` or `against`, not both. `calls` starts with
 matches and attaches any available Clang evidence. Truncated responses contain at most eight
 matches per label and do not establish complete coverage.
 
+For a qualified query such as `Audio::Mixer::Open`, `calls` ranks the full spelling first,
+then `Mixer::Open`, then calls on a local variable whose explicit type in the same block
+matches the requested owner. Within each group, distinct spellings appear before repeats.
+Treat `receiver_type` as a syntax hint. It cannot establish dispatch or resolve overloads.
+For functions, check `definition: true` before treating a match as a definition.
+A declaration alone can return `fallback: false`. Run `index` again to update older snapshots.
+
 Add `"source":true` to an item to retrieve a hash-verified call expression or short definition
 (up to 512 UTF-8 bytes). When combined with `calls`, a unique short definition may appear as
 `definition_candidate`; this is independent evidence and does not confirm the runtime target.

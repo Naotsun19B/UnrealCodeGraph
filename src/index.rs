@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS units(
 const SUFFIX_DEPTH: usize = 6;
 
 /// Refresh old snapshots once when annotation handling or evidence extraction changes.
-const SYNTAX_REVISION: i64 = 14;
+const SYNTAX_REVISION: i64 = 15;
 
 /// Keep older path-based databases usable without an automatic multi-gigabyte migration.
 fn is_compact(connection: &Connection) -> Result<bool> {
@@ -390,6 +390,9 @@ pub enum Scope {
     /// Bounded graph sample without a global path sort over common member names.
     GraphCalls,
 
+    /// Preserve the requested qualifier when sampling calls for MCP inspect.
+    InspectCalls,
+
     /// Bound interactive declaration searches before fetching unrelated source files.
     GraphDeclarations,
 }
@@ -419,8 +422,20 @@ pub fn lookup_scope(
             json!({"label":label,"status":"unverified","reason":"missing index","matches":[]}),
         );
     };
-    let mut statement = connection.prepare(&lookup_sql(name, scope, is_compact(connection)?))?;
-    let mut rows = statement.query(params![label, engine, name])?;
+    let (owner, method) = if scope == Scope::InspectCalls {
+        name.rsplit_once("::")
+            .filter(|(_, method)| !method.is_empty())
+            .unwrap_or(("", name))
+    } else {
+        ("", name)
+    };
+    let mut statement = connection.prepare(&lookup_sql(method, scope, is_compact(connection)?))?;
+    let mut rows = if scope == Scope::InspectCalls {
+        let class = owner.rsplit("::").next().unwrap_or_default();
+        statement.query(params![label, engine, method, name, owner, class])?
+    } else {
+        statement.query(params![label, engine, name])?
+    };
     let mut matches = Vec::new();
     let mut freshness = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -499,12 +514,21 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
             filters.push_str(" AND facts.kind IN ('derived','registration','event','type','field','function','dependency')");
             format!(" LIMIT {}", MATCH_LIMIT + 1)
         }
-        Scope::Declarations | Scope::Calls | Scope::GraphCalls | Scope::GraphDeclarations => {
-            filters.push_str(if matches!(scope, Scope::Calls | Scope::GraphCalls) {
-                " AND facts.kind='call'"
-            } else {
-                " AND facts.kind IN ('type','field','function','macro_member','macro_type')"
-            });
+        Scope::Declarations
+        | Scope::Calls
+        | Scope::GraphCalls
+        | Scope::GraphDeclarations
+        | Scope::InspectCalls => {
+            filters.push_str(
+                if matches!(
+                    scope,
+                    Scope::Calls | Scope::GraphCalls | Scope::InspectCalls
+                ) {
+                    " AND facts.kind='call'"
+                } else {
+                    " AND facts.kind IN ('type','field','function','macro_member','macro_type')"
+                },
+            );
             format!(" LIMIT {}", MATCH_LIMIT + 1)
         }
     };
@@ -513,15 +537,36 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
     } else {
         "ORDER BY files.label,files.path,facts.rowid"
     };
-    format!(
-        "SELECT facts.data,files.path,files.module,files.hash,files.recovered,files.label,
-         facts.name,facts.kind FROM facts JOIN files {join}
-         WHERE (facts.label=?1 OR facts.label=?2) {filters}
+    let predicate = format!(
+        "WHERE (facts.label=?1 OR facts.label=?2) {filters}
          AND (facts.name=?3 OR substr(facts.name,-length(?3)-2)='::'||?3
            OR (facts.kind='call' AND (substr(facts.name,-length(?3)-1)='.'||?3
-             OR substr(facts.name,-length(?3)-2)='->'||?3)))
-         {order}{limit}"
-    )
+             OR substr(facts.name,-length(?3)-2)='->'||?3)))"
+    );
+    let fields = "facts.data,files.path,files.module,files.hash,files.recovered,files.label,
+                  facts.name,facts.kind";
+    if scope == Scope::InspectCalls {
+        // Rank before limiting. Keep only identifiers in the sort and defer the file join.
+        // Round-robin spellings within each tier so repeated receivers cannot fill the sample.
+        return format!(
+            "WITH candidates AS (
+                SELECT rowid AS id, name, CASE
+                    WHEN ?5='' THEN 3
+                    WHEN name=?4 OR name='::'||?4 THEN 0
+                    WHEN name=?6||'::'||?3 THEN 1
+                    WHEN json_extract(data,'$.receiver_type') IN (?5,?6) THEN 2
+                    ELSE 3 END AS priority
+                FROM facts {predicate}
+             ), sample AS (
+                SELECT id, priority,
+                    row_number() OVER (PARTITION BY priority,name ORDER BY id) AS occurrence
+                FROM candidates ORDER BY priority,occurrence,id{limit}
+             )
+             SELECT {fields} FROM sample JOIN facts ON facts.rowid=sample.id
+             JOIN files {join} ORDER BY sample.priority,sample.occurrence,sample.id"
+        );
+    }
+    format!("SELECT {fields} FROM facts JOIN files {join} {predicate} {order}{limit}")
 }
 
 /// Report source-level differences without treating an absent match as a removal.

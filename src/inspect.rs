@@ -145,6 +145,7 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool, wants_source:
             "attributes",
             "conditions",
             "caller",
+            "receiver_type",
             "clang",
             "template",
             "bases",
@@ -167,6 +168,9 @@ fn summarize(lookup: &Value, files: &mut Vec<String>, brief: bool, wants_source:
             } else {
                 row[key] = value.clone();
             }
+        }
+        if fact["kind"] == "function" {
+            row["definition"] = fact["definition"].clone();
         }
         if fact["kind"] == "call" {
             row["resolution"] = fact["resolution"].clone();
@@ -198,21 +202,11 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
     let mut results = Vec::new();
     for item in items {
         let scope = if item.is_call_search {
-            Scope::GraphCalls
+            Scope::InspectCalls
         } else {
             Scope::GraphDeclarations
         };
-        // Member calls are stored as written, often without a type qualifier.
-        let name = if item.is_call_search {
-            item.name
-                .rsplit("::")
-                .next()
-                .filter(|part| !part.is_empty())
-                .unwrap_or(&item.name)
-        } else {
-            &item.name
-        };
-        let before = index::lookup_scope(connection, &item.label, name, scope)?;
+        let before = index::lookup_scope(connection, &item.label, &item.name, scope)?;
         let Some(label) = &item.against else {
             let mut summary = summarize(&before, &mut files, brief, item.wants_source);
             if item.is_call_search {
@@ -294,6 +288,50 @@ fn common_root(files: &[String]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Repetition of an unrelated spelling must not hide an explicit qualifier.
+    #[test]
+    fn prioritizes_qualified_calls_without_claiming_resolution() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sample.cpp");
+        let database = directory.path().join("test.db");
+        let noise = "other.Run();".repeat(30);
+        std::fs::write(
+            &path,
+            format!(
+                "namespace Lab {{ struct Job {{ static void Run(); }}; }}
+             using Lab::Job;
+             struct Other {{ void Run(); }};
+             void Test(Other other, Other* task) {{
+                 {noise} Lab::Job::Run(); Job::Run(); task->Run(); Job worker; worker.Run();
+             }}"
+            ),
+        )?;
+        index::refresh(&database, "demo", &path, None)?;
+        let connection = index::reader(&database)?;
+        let item = Item {
+            name: "Lab::Job::Run".into(),
+            label: "demo".into(),
+            against: None,
+            is_call_search: true,
+            wants_source: false,
+        };
+        let output = batch(&connection, &[item], true)?;
+        let result = &output["results"][0];
+        assert_eq!(result["status"], "truncated");
+        assert_eq!(result["fallback"], true);
+        assert_eq!(result["matching"], "spelling_only");
+        let rows = result["matches"].as_array().unwrap();
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[0]["name"], "Lab::Job::Run");
+        assert_eq!(rows[1]["name"], "Job::Run");
+        assert_eq!(rows[2]["name"], "worker.Run");
+        assert_eq!(rows[2]["receiver_type"], "Job");
+        assert!(rows.iter().any(|row| row["name"] == "task->Run"));
+        assert!(rows.iter().any(|row| row["name"] == "other.Run"));
+        assert!(rows.iter().all(|row| row["resolution"] != "static"));
+        Ok(())
+    }
 
     /// Paths with similar directory names must round trip exactly.
     #[test]
