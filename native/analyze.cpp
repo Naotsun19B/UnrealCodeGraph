@@ -416,7 +416,17 @@ namespace
 			if (position.isMacroID())
 			{
 				const auto spelling = manager.getSpellingLoc(position);
-				result["spelling"] = location(manager, spelling, Lexer::MeasureTokenLength(spelling, manager, language));
+				// Token pasting uses a compiler scratch buffer. Its offsets depend on PCH
+				// layout and cannot be used to navigate to a file.
+				if (manager.isWrittenInScratchSpace(spelling))
+				{
+					result["spelling"] = Object{{"path", ""}, {"generated", true}};
+				}
+				else
+				{
+					const auto length = Lexer::MeasureTokenLength(spelling, manager, language);
+					result["spelling"] = location(manager, spelling, length);
+				}
 			}
 			return result;
 		}

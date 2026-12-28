@@ -119,6 +119,16 @@ impl SharedHeaders {
             "prefix rejected: {}",
             report["diagnostics"]
         );
+        // A consumer does not reparse the header. Preserve the producer's diagnostics
+        // on every report, including notes and their order relative to the warnings.
+        let diagnostics = prefix.manifest["diagnostics"]
+            .as_array()
+            .context("missing prefix diagnostics")?;
+        report["diagnostics"]
+            .as_array_mut()
+            .context("missing unit diagnostics")?
+            .splice(..0, diagnostics.iter().cloned());
+        report["prefix_diagnostics"] = json!(diagnostics.len());
         report["arguments"] = json!(options);
         report["pch"] = json!(if reused { "reused" } else { "built" });
         Ok(report)
@@ -148,10 +158,11 @@ mod tests {
             )?;
             includes.push_str(&format!("#include \"{name}\"\n"));
         }
-        includes.push_str("#include \"Options.h\"\ninline int Leaf(){return RESULT;}\n");
+        includes.push_str("#include \"Options.h\"\n#warning header-warning\n");
+        includes.push_str("inline int Leaf(){return RESULT;}\n#define JOIN(A,B) A##B\n");
         std::fs::write(&header, includes)?;
         std::fs::write(&first, "int First(){return Leaf();}")?;
-        std::fs::write(&second, "int Second(){return Leaf();}")?;
+        std::fs::write(&second, "int JOIN(Sec,ond)(){return JOIN(Le,af)();}")?;
         let mut flags = vec![
             "-Xclang".into(),
             "-include".into(),
@@ -165,7 +176,13 @@ mod tests {
         assert_eq!(reused["pch"], "reused", "{}", reused["pch_reason"]);
         assert_eq!(reused["files"].as_array().unwrap().len(), 67);
         let baseline = semantic::focused(&second, &flags, "")?;
-        for field in ["calls", "declarations", "transfers"] {
+        assert_eq!(built["prefix_diagnostics"], 1);
+        assert_eq!(reused["prefix_diagnostics"], 1);
+        assert_eq!(
+            reused["calls"][0]["location"]["spelling"]["generated"],
+            true
+        );
+        for field in ["calls", "declarations", "transfers", "diagnostics"] {
             assert_eq!(reused[field], baseline[field]);
         }
         std::fs::write(&nested, "#define RESULT 43\n")?;

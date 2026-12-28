@@ -104,6 +104,11 @@ fails, the unit is parsed with the original textual includes. Small batches may 
 than they save, and headers whose behavior depends on the main file, timestamps, or other
 volatile context should use standard analysis.
 
+For a built or reused prefix, the first `prefix_diagnostics` entries in a unit's
+`diagnostics` array come from header compilation. They repeat across consuming units.
+Macro token pasting can produce a spelling with `generated: true` and an empty path.
+Use the expansion location for navigation in that case.
+
 Use `--engine-root` or `UCG_ENGINE_ROOT` to select the engine installation. Automatic
 selection inspects both direct sources and generated unity-build members. For a single source
 file, `--response FILE` can narrow `--auto` or translate a trusted MSVC response file with an

@@ -57,6 +57,8 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 
 UE 5.9 の MSVC 応答ファイルを使う場合、Clang の invalid constexpr 診断を警告として記録します。エラーに戻す場合は末尾に `-- -Werror=invalid-constexpr` を指定します。
 
+PCH を生成または再利用した場合、翻訳単位の `diagnostics` の先頭から `prefix_diagnostics` 件はヘッダー生成時の診断です。複数の翻訳単位で同じ診断が繰り返されます。マクロのトークン結合により `spelling` が `generated: true` でパスが空の場合は、展開位置を参照してください。
+
 Clang 解析では、再代入されない関数ポインター、メンバーポインター、条件分岐から追跡できた候補の宣言 ID を `indirect_candidates` として出力します（これらは静的な呼び出し経路のエッジには含まれません）。仮想呼び出しの対象を Clang が静的に特定（devirtualize）できた場合は、`dispatch_target` に記録されます。参照引数への書き込みは、固定されたローカルポインター経由であれば追跡しますが、再代入可能なポインターに到達した時点で追跡を止めます。既存の解析結果にこれらの項目を反映するには再解析が必要です。
 
 ```powershell

@@ -16,7 +16,7 @@ mod prefix;
 pub use prefix::SharedHeaders;
 
 /// Rebuild older cached reports in place without creating a second configuration.
-const REPORT_REVISION: u64 = 1;
+const REPORT_REVISION: u64 = 2;
 
 /// A newer request for the same configuration supersedes any in-flight compilation.
 const REQUESTS: &str = "CREATE TABLE IF NOT EXISTS requests(
