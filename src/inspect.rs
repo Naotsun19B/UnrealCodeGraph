@@ -289,6 +289,52 @@ fn common_root(files: &[String]) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// A late smart-pointer call must outrank repeated calls on a different class.
+    #[test]
+    fn revalidates_semantic_matches_outside_the_syntax_sample() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sample.cpp");
+        let header = directory.path().join("demo.h");
+        let database = directory.path().join("test.db");
+        std::fs::write(&header, "struct Job { void Run(); };")?;
+        let noise = "pointer->Run();".repeat(24);
+        std::fs::write(
+            &path,
+            format!(
+                "#include \"demo.h\"\nstruct Other {{ void Run(); }};
+             struct Pointer {{ Job* operator->(); }};
+             void Noise(Other* pointer) {{ {noise} }}
+             void Test(Pointer pointer) {{ pointer->Run(); }}"
+            ),
+        )?;
+        index::refresh(&database, "demo", &path, None)?;
+        let connection = index::reader(&database)?;
+        let query = || index::lookup_scope(&connection, "demo", "Job::Run", Scope::InspectCalls);
+        assert!(
+            query()?["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["caller"] == "Noise")
+        );
+        let report = ucg::unit::analyze(&database, "demo", &path, &[])?;
+        assert_eq!(report["status"], "complete");
+        let result = query()?;
+        assert_eq!(result["status"], "truncated");
+        assert_eq!(result["matches"][0]["clang"]["name"], "Job::Run");
+        assert_eq!(result["matches"][0]["resolution"], "static");
+        assert_eq!(result["matches"][0]["caller"], "Test");
+        std::fs::write(header, "struct Job { virtual void Run(); };")?;
+        assert!(
+            query()?["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["clang"].is_null())
+        );
+        Ok(())
+    }
+
     /// Repetition of an unrelated spelling must not hide an explicit qualifier.
     #[test]
     fn prioritizes_qualified_calls_without_claiming_resolution() -> Result<()> {

@@ -32,7 +32,7 @@ const SUFFIX_DEPTH: usize = 6;
 const SYNTAX_REVISION: i64 = 15;
 
 /// Keep older path-based databases usable without an automatic multi-gigabyte migration.
-fn is_compact(connection: &Connection) -> Result<bool> {
+pub(crate) fn is_compact(connection: &Connection) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('facts') WHERE name='file_id')",
         [],
@@ -429,7 +429,15 @@ pub fn lookup_scope(
     } else {
         ("", name)
     };
-    let mut statement = connection.prepare(&lookup_sql(method, scope, is_compact(connection)?))?;
+    let compact = is_compact(connection)?;
+    let has_sites = !owner.is_empty()
+        && compact
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_sites')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+    let mut statement = connection.prepare(&lookup_sql(method, scope, compact, has_sites))?;
     let mut rows = if scope == Scope::InspectCalls {
         let class = owner.rsplit("::").next().unwrap_or_default();
         statement.query(params![label, engine, method, name, owner, class])?
@@ -456,7 +464,7 @@ pub fn lookup_scope(
         matches.push(fact);
     }
     let is_truncated = scope != Scope::All && matches.len() > MATCH_LIMIT;
-    if is_truncated {
+    if is_truncated && !has_sites {
         matches.truncate(MATCH_LIMIT);
     }
     // Order the bounded sample locally. Sorting the full join can read thousands of
@@ -471,6 +479,16 @@ pub fn lookup_scope(
         });
     }
     crate::unit::evidence::annotate(connection, &mut matches)?;
+    if has_sites {
+        // The secondary index only suggests candidates. Rank using revalidated evidence.
+        matches.sort_by_key(|fact| match fact["clang"]["name"].as_str() {
+            Some(target) if target == name && fact["resolution"] == "static" => 0,
+            Some(target) if target == name => 1,
+            Some(_) if fact["resolution"] == "static" => 3,
+            _ => 2,
+        });
+        matches.truncate(MATCH_LIMIT);
+    }
     let status = if is_truncated {
         "truncated"
     } else if matches.is_empty() {
@@ -494,7 +512,7 @@ pub fn lookup_scope(
 }
 
 /// Filter by an indexed suffix before checking the full spelling and separator boundaries.
-fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
+fn lookup_sql(name: &str, scope: Scope, compact: bool, has_sites: bool) -> String {
     let join = if compact {
         "ON facts.file_id=files.id AND facts.label=files.label"
     } else {
@@ -546,6 +564,23 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
     let fields = "facts.data,files.path,files.module,files.hash,files.recovered,files.label,
                   facts.name,facts.kind";
     if scope == Scope::InspectCalls {
+        // Preserve the ordinary sample even if a header changed after indexing.
+        let extra = if has_sites {
+            format!(
+                "UNION ALL SELECT * FROM (
+                SELECT facts.rowid AS id, 4 AS priority, 0 AS occurrence
+                FROM facts {predicate}
+                AND EXISTS(SELECT 1 FROM call_sites s
+                    WHERE s.file_id=facts.file_id AND s.target=?4
+                    AND s.offset>=json_extract(facts.data,'$.start')
+                    AND s.offset<json_extract(facts.data,'$.start')
+                        +length(CAST(facts.name AS BLOB)))
+                AND facts.rowid NOT IN (SELECT id FROM sample)
+                ORDER BY facts.rowid{limit})"
+            )
+        } else {
+            String::new()
+        };
         // Rank before limiting. Keep only identifiers in the sort and defer the file join.
         // Round-robin spellings within each tier so repeated receivers cannot fill the sample.
         return format!(
@@ -562,7 +597,8 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool) -> String {
                     row_number() OVER (PARTITION BY priority,name ORDER BY id) AS occurrence
                 FROM candidates ORDER BY priority,occurrence,id{limit}
              )
-             SELECT {fields} FROM sample JOIN facts ON facts.rowid=sample.id
+             SELECT {fields} FROM (SELECT * FROM sample {extra}) sample
+             JOIN facts ON facts.rowid=sample.id
              JOIN files {join} ORDER BY sample.priority,sample.occurrence,sample.id"
         );
     }
@@ -754,7 +790,7 @@ mod tests {
         }
         let sql = format!(
             "EXPLAIN QUERY PLAN {}",
-            lookup_sql("prefixX", Scope::All, true)
+            lookup_sql("prefixX", Scope::All, true, false)
         );
         let mut statement = connection.prepare(&sql)?;
         let plan = statement

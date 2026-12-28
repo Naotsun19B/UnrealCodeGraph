@@ -183,6 +183,11 @@ Treat `receiver_type` as a syntax hint. It cannot establish dispatch or resolve 
 For functions, check `definition: true` before treating a match as a definition.
 A declaration alone can return `fallback: false`. Run `index` again to update older snapshots.
 
+After reanalysis, qualified call searches also sample indexed Clang sites beyond the syntax
+sample. Current, exact static targets rank first. Other static targets can still appear when
+space remains, so check `clang.name`. The sample is bounded. For smart pointers, UCG separates
+`operator->` from the method only when both token positions and declaration names agree.
+
 Add `"source":true` to an item to retrieve a hash-verified call expression or short definition
 (up to 512 UTF-8 bytes). When combined with `calls`, a unique short definition may appear as
 `definition_candidate`; this is independent evidence and does not confirm the runtime target.

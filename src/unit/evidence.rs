@@ -8,6 +8,63 @@ use serde_json::{Value, json};
 
 use crate::semantic;
 
+/// Store compact hints in the same transaction as the report. Older path-based
+/// databases retain syntax sampling and still validate individual matches.
+pub(super) fn index_sites(connection: &Connection, report: &Value) -> Result<()> {
+    if !crate::index::is_compact(connection)? {
+        return Ok(());
+    }
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS call_sites(
+            file_id INTEGER, target TEXT, offset INTEGER,
+            PRIMARY KEY(file_id,target,offset)) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS clear_call_sites AFTER DELETE ON files
+         BEGIN DELETE FROM call_sites WHERE file_id=old.id; END;
+         CREATE TRIGGER IF NOT EXISTS invalidate_call_sites AFTER DELETE ON units
+         BEGIN DELETE FROM call_sites WHERE file_id=(
+            SELECT id FROM files WHERE label=old.label AND path=old.path); END;",
+    )?;
+    let label = report["label"].as_str().context("missing label")?;
+    let path = report["source"].as_str().context("missing source")?;
+    let file: i64 = connection.query_row(
+        "SELECT id FROM files WHERE label=? AND path=?",
+        [label, path],
+        |row| row.get(0),
+    )?;
+    connection.execute("DELETE FROM call_sites WHERE file_id=?", [file])?;
+    if report["status"] != "complete"
+        || connection.query_row(
+            "SELECT COUNT(*) FROM units WHERE label=? AND path=?",
+            [label, path],
+            |row| row.get::<_, i64>(0),
+        )? != 1
+    {
+        return Ok(());
+    }
+
+    let mut insert = connection.prepare("INSERT OR IGNORE INTO call_sites VALUES(?,?,?)")?;
+    for call in report["calls"].as_array().into_iter().flatten() {
+        let site = &call["location"];
+        if !site["spelling"].is_null()
+            || !site["path"]
+                .as_str()
+                .is_some_and(|source| source.replace('\\', "/") == path)
+        {
+            continue;
+        }
+        let Some(target) = call["dispatch_target"]
+            .as_u64()
+            .or_else(|| call["target"].as_u64())
+        else {
+            continue;
+        };
+        if let Some(name) = report["declarations"][target as usize]["name"].as_str() {
+            insert.execute(rusqlite::params![file, name, site["start"].as_i64()])?;
+        }
+    }
+    Ok(())
+}
+
 /// Multiple configurations and stale inputs need explicit fallback.
 fn unique(connection: &Connection, label: &str, path: &str) -> Result<Option<Value>> {
     let mut statement =
@@ -99,7 +156,8 @@ pub fn expand(connection: &Connection, fact: &Value, source: &str, line: u32) ->
 /// Match only a unique, non-macro expression inside the callee spelling.
 fn target(report: &Value, fact: &Value) -> Option<Value> {
     let start = fact["start"].as_u64()?;
-    let end = start.checked_add(fact["name"].as_str()?.len() as u64)?;
+    let spelling = fact["name"].as_str()?;
+    let end = start.checked_add(spelling.len() as u64)?;
     let mut calls = report["calls"].as_array()?.iter().filter(|call| {
         let site = &call["location"];
         site["path"]
@@ -110,10 +168,44 @@ fn target(report: &Value, fact: &Value) -> Option<Value> {
                 .as_u64()
                 .is_some_and(|at| (start..end).contains(&at))
     });
-    let call = calls.next()?;
-    if calls.next().is_some() {
-        return None;
-    }
+    let first = calls.next()?;
+    let call = if let Some(second) = calls.next() {
+        // A smart pointer introduces a second call on the receiver token. Require
+        // both token positions and both declaration names before disambiguating.
+        let (receiver, member) = spelling.split_once("->")?;
+        if calls.next().is_some()
+            || member.is_empty()
+            || !member
+                .chars()
+                .all(|character| character.is_alphanumeric() || character == '_')
+        {
+            return None;
+        }
+        let (operator, method) = if first["location"]["start"] == start {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let declarations = &report["declarations"];
+        if operator["location"]["start"] != start
+            || method["location"]["start"] != start + receiver.len() as u64 + 2
+            || declarations[operator["target"].as_u64()? as usize]["name"]
+                .as_str()?
+                .rsplit("::")
+                .next()
+                != Some("operator->")
+            || declarations[method["target"].as_u64()? as usize]["name"]
+                .as_str()?
+                .rsplit("::")
+                .next()
+                != Some(member)
+        {
+            return None;
+        }
+        method
+    } else {
+        first
+    };
     if call["target"].is_null() {
         return Some(Value::Null);
     }
@@ -167,6 +259,23 @@ pub fn annotate(connection: &Connection, facts: &mut [Value]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nested calls cannot be ignored solely because the final member name matches.
+    #[test]
+    fn refuses_unrelated_receiver_calls_and_misaligned_members() {
+        let fact = json!({"path":"demo.cpp","name":"obj->Run","start":0});
+        let mut report = json!({
+            "calls":[
+                {"target":0,"location":{"path":"demo.cpp","start":0}},
+                {"target":1,"location":{"path":"demo.cpp","start":5}}
+            ],
+            "declarations":[{"name":"Box::Get"},{"name":"Job::Run"}]
+        });
+        assert!(target(&report, &fact).is_none());
+        report["declarations"][0]["name"] = json!("Box::operator->");
+        report["calls"][1]["location"]["start"] = json!(4);
+        assert!(target(&report, &fact).is_none());
+    }
 
     /// Disallow arbitrary tool options, response files and incomplete forced includes.
     #[test]

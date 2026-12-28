@@ -15,6 +15,9 @@ pub mod evidence;
 mod prefix;
 pub use prefix::SharedHeaders;
 
+/// Rebuild older cached reports in place without creating a second configuration.
+const REPORT_REVISION: u64 = 1;
+
 /// A newer request for the same configuration supersedes any in-flight compilation.
 const REQUESTS: &str = "CREATE TABLE IF NOT EXISTS requests(
  label TEXT,path TEXT,config TEXT,serial INTEGER,PRIMARY KEY(label,path,config))";
@@ -215,6 +218,7 @@ impl Request {
                 self.revisions.0
             ],
         )?;
+        evidence::index_sites(&transaction, report)?;
         transaction.commit()?;
         Ok(())
     }
@@ -281,7 +285,7 @@ pub fn run_member(
     let request = Request::begin(&mut connection, label, path, options, wrapper.as_deref())?;
     if can_reuse {
         let mut cached = read(&connection, label, &request.path, &request.config)?;
-        if cached["status"] == "complete" {
+        if cached["status"] == "complete" && cached["report_revision"] == REPORT_REVISION {
             cached["cached"] = json!(true);
             return Ok(cached);
         }
@@ -305,6 +309,7 @@ pub fn run_member(
     report["request"] = json!(request.serial);
     report["configuration"] = json!(request.config);
     report["label"] = json!(label);
+    report["report_revision"] = json!(REPORT_REVISION);
     report["revisions"] = json!(request.revisions);
     if report["status"] != "failed" {
         request.publish(&mut connection, &report)?;
