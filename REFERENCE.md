@@ -110,6 +110,13 @@ file, `--response FILE` can narrow `--auto` or translate a trusted MSVC response
 explicit engine root. Append trusted Clang options after `--`. The configuration fingerprint
 incorporates the working directory, options, and any unity wrapper.
 
+When a directory contains exactly one direct response and one verified Unity response
+for the same member, automatic selection prefers Unity to preserve sibling context.
+Use `--auto --response FILE` to select the direct input explicitly. Competing wrappers
+and different build directories still require disambiguation. For UE 5.9 MSVC responses,
+UCG keeps Clang's invalid constexpr diagnostic as a warning. Append
+`-- -Werror=invalid-constexpr` to restore the error.
+
 Project analysis matches indexed `.cpp` files with their corresponding `.cpp.obj.rsp` inputs.
 Check every status—including `missing`, `ambiguous`, `skipped`, `partial`, and `failed`—since
 an overall successful command can still contain unsuccessful members. `--limit` caps the number

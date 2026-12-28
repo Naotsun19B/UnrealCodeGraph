@@ -253,9 +253,34 @@ pub(super) fn configured(
     )
 }
 
+/// A verified unity member can coexist with a loose response from an earlier build.
+/// Never pick between different build directories or competing wrappers.
+pub(super) fn preferred_response<'a>(
+    inputs: impl IntoIterator<Item = (&'a Path, bool)>,
+) -> Option<&'a Path> {
+    let mut inputs = inputs.into_iter();
+    let (first, is_unity) = inputs.next()?;
+    let Some((second, is_other_unity)) = inputs.next() else {
+        return Some(first);
+    };
+    if inputs.next().is_some() || is_unity == is_other_unity || first.parent() != second.parent() {
+        return None;
+    }
+    Some(if is_unity { first } else { second })
+}
+
 /// An explicit selection must still be one of the verified build inputs.
 pub(super) fn select_response(report: &Value, requested: Option<&Path>) -> Result<PathBuf> {
     let Some(path) = requested else {
+        let inputs = report["responses"]
+            .as_array()
+            .context("missing responses")?;
+        if let Some(selected) = preferred_response(inputs.iter().filter_map(|value| {
+            let path = value.as_str()?;
+            Some((Path::new(path), report["unity"][path].is_string()))
+        })) {
+            return Ok(selected.to_owned());
+        }
         return unique(report, "responses");
     };
     let choice = canonical(path)?;

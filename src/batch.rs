@@ -93,13 +93,16 @@ impl Build {
                 results.push(json!({"source":source,"status":"missing"}));
                 continue;
             };
-            if candidates.len() != 1 {
+            let Some(response) = discovery::preferred_response(
+                candidates
+                    .iter()
+                    .map(|(path, wrapper)| (path.as_path(), wrapper.is_some())),
+            ) else {
                 results
                     .push(json!({"source":source,"status":"ambiguous","count":candidates.len()}));
                 continue;
-            }
-
-            let (response, wrapper) = candidates.first_key_value().expect("one candidate");
+            };
+            let wrapper = &candidates[response];
             if self.is_plan || self.limit.is_some_and(|limit| attempted >= limit) {
                 let status = if self.is_plan { "planned" } else { "skipped" };
                 results.push(json!({"source":source,"status":status,"response":response}));

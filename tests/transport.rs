@@ -51,6 +51,11 @@ fn unity_keeps_sibling_context_without_importing_sibling_calls() -> Result<()> {
         let build = folder.join(config);
         fs::create_dir_all(&build)?;
         let wrapper = build.join("Module.Demo.cpp");
+        // A leftover individual response cannot reproduce the sibling macro.
+        fs::write(
+            build.join("Selected.cpp.obj.rsp"),
+            format!("\"{}\"", selected.display()),
+        )?;
         let files = [&other, &selected].map(|file| file.to_string_lossy().replace('\\', "/"));
         fs::write(
             &wrapper,

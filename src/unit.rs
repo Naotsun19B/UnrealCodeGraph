@@ -42,6 +42,16 @@ fn translate(response: &Path, engine: &Path, include_shared: bool) -> Result<Vec
         "-Wno-ignored-attributes".into(),
         "-Wno-unknown-attributes".into(),
     ];
+    // UE 5.9's MSVC headers contain casts rejected by Clang 20 in constexpr functions.
+    // Keep the diagnostic visible and let explicit trailing arguments restore strict mode.
+    if let Some(version) = fs::read_to_string(engine.join("Engine/Build/Build.version"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
+        && version["MajorVersion"] == 5
+        && version["MinorVersion"] == 9
+    {
+        options.push("-Wno-error=invalid-constexpr".into());
+    }
     append_options(
         response,
         &root,
@@ -367,6 +377,35 @@ mod tests {
                 .iter()
                 .any(|flag| flag.contains("SharedPCH") || flag.contains("out.obj"))
         );
+        Ok(())
+    }
+
+    /// The compatibility flag is scoped to known engine versions.
+    #[test]
+    fn keeps_constexpr_diagnostics_specific_to_ue59() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        fs::create_dir_all(root.join("Engine/Source"))?;
+        fs::create_dir_all(root.join("Engine/Build"))?;
+        let response = root.join("Example.cpp.obj.rsp");
+        fs::write(&response, "Example.cpp")?;
+        for minor in [8, 9, 10] {
+            fs::write(
+                root.join("Engine/Build/Build.version"),
+                json!({"MajorVersion":5,"MinorVersion":minor}).to_string(),
+            )?;
+            for flags in [
+                arguments(&response, root)?,
+                automatic_arguments(&response, root)?,
+            ] {
+                assert_eq!(
+                    flags
+                        .iter()
+                        .any(|flag| flag == "-Wno-error=invalid-constexpr"),
+                    minor == 9
+                );
+            }
+        }
         Ok(())
     }
 
