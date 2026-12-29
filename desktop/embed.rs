@@ -123,11 +123,14 @@ pub(super) fn serve(database: PathBuf, label: String) -> Result<()> {
     let mut session = Session::new(database.clone(), PathBuf::new());
     session.panel_history = Some(Vec::new());
     let mut output = std::io::stdout().lock();
-    send(
-        &mut output,
-        &json!({"type":"ready","version":VERSION,"label":label,
-        "html":page("","system",true)}),
-    )?;
+    // An environment opt-in keeps older executables usable by data-only hosts.
+    let mut ready = json!({"type":"ready","version":VERSION,"label":label});
+    if std::env::var("UCG_EMBED_DATA_ONLY").as_deref() == Ok("1") {
+        ready["dataOnly"] = json!(true);
+    } else {
+        ready["html"] = json!(page("", "system", true));
+    }
+    send(&mut output, &ready)?;
     let mut input = std::io::stdin().lock();
     let mut line = String::new();
     loop {
