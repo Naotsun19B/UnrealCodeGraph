@@ -142,7 +142,8 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
                 "description":concat!("Batch declarations by label,name. Add against for diff. ",
                     "Use source=true for short definitions, plus calls=true only where callers ",
                     "are needed. Call matches are candidates. Verify fallback with included ",
-                    "source if sufficient. Files: file_root + files[zero-based index]."),
+                    "source if sufficient. Files: file_root + files[zero-based index]. ",
+                    "Use link=true for citations. Accepts ucg://v1/symbol as name with matching label."),
                 "annotations":{"readOnlyHint":true},
                 "inputSchema":{"type":"object","required":["items"],"additionalProperties":false,
                     "properties":{"items":{"type":"array","minItems":1,"maxItems":inspect::MAX_ITEMS,
@@ -152,6 +153,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
                                 "name":{"type":"string","minLength":1},
                                 "against":{"type":"string","minLength":1},
                                 "source":{"type":"boolean"},
+                                "link":{"type":"boolean"},
                                 "calls":{"type":"boolean"}
                             }}}}}
             })];
@@ -229,15 +231,25 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
 
 /// Flush each response immediately so a client can issue the next request.
 pub(super) fn serve(database: &Path, inspect_only: bool, brief: bool) -> Result<()> {
+    let mut recorder = ucg::activity::Recorder::new(database);
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
-        let response = match serde_json::from_str(&line?) {
-            Ok(request) => dispatch(database, &request, inspect_only, brief),
+        let request = serde_json::from_str::<Value>(&line?);
+        let started = std::time::Instant::now();
+        let response = match &request {
+            Ok(request) => dispatch(database, request, inspect_only, brief),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(response) = response {
             writeln!(output, "{response}")?;
             output.flush()?;
+            if let Ok(request) = request
+                && recorder
+                    .observe(database, &request, &response, started.elapsed())
+                    .is_err()
+            {
+                eprintln!("UCG activity unavailable");
+            }
         }
     }
     Ok(())
