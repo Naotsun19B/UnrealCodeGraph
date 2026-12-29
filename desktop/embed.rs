@@ -77,7 +77,7 @@ fn dispatch(session: &mut Session, database: &Path, label: &str, command: &Value
             session.panel_history = Some(Vec::new());
             return Ok(json!({}));
         }
-        "search" | "neighbors" | "check" => {
+        "search" | "neighbors" | "check" | "activity" => {
             ensure!(command["label"] == label, "wrongLabel");
             if operation == "search" {
                 ensure!(

@@ -235,6 +235,16 @@ impl Session {
     pub(super) fn handle(&mut self, command: &Value) -> Result<Value> {
         let text = |key: &str| command[key].as_str().unwrap_or_default().trim();
         let operation = text("op");
+        if operation == "activity" {
+            return ucg::activity::read(
+                &self.database,
+                text("label"),
+                self.panel_history.is_some(),
+            );
+        }
+        if operation == "activitySettings" && self.panel_history.is_none() {
+            return ucg::activity::configure(&self.database, text("label"), command);
+        }
 
         if operation == "startup" {
             super::window::save(&self.directory, text("mode"))?;

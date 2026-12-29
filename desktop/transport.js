@@ -97,6 +97,8 @@ function panelTransport() {
     function reject(reason) {
         port.postMessage({type:"rejected",reason});
     }
-    return {request,reset,select,reject,start() {window.addEventListener("message",connect);}};
+    return {request,reset,select,reject,session(agent) {
+        port?.postMessage({type:"activitySession",agent});
+    },start() {window.addEventListener("message",connect);}};
 }
 const transport = embedded ? panelTransport() : browserTransport();

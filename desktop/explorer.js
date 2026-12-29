@@ -138,6 +138,7 @@ viewport.addEventListener("wheel",event => {
     zoom(scale * (event.deltaY < 0 ? 1.1 : 1/1.1));
 },{passive:false});
 viewport.onpointerdown = event => {
+    if (event.pointerType === "touch" && matchMedia("(max-width:690px)").matches) return;
     if (event.target.closest("button") || event.button !== 0) return;
     viewport.setPointerCapture(event.pointerId);
     const x = event.clientX + viewport.scrollLeft, y = event.clientY + viewport.scrollTop;

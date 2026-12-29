@@ -24,7 +24,7 @@ export async function testEmbed({bin,db,source,launch,command,evaluate,until}) {
     assert.equal(ready.version,1);
     assert.equal(ready.type,"ready");
     assert.equal(ready.label,"Demo");
-    for (const op of ["database","recent","index","remove","rename","asset","editor","expand","refresh","blueprint"]) {
+    for (const op of ["activitySettings","database","recent","index","remove","rename","asset","editor","expand","refresh","blueprint"]) {
         assert.equal((await rpc(0,{op})).data.error,"unsupportedOperation");
     }
     assert.equal((await rpc(0,{op:"search",label:"Other",name:"Run",mode:"declarations"})).data.error,"wrongLabel");

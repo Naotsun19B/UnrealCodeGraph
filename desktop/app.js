@@ -184,6 +184,7 @@ function reset() {
     workspace();
 }
 function workspace() {
+    activityView.reset();
     const root = roots.find(item => item.label === label.value);
     byId("stats").textContent = root ? t("stats",{files:root.files.toLocaleString(locale),units:root.units.toLocaleString(locale)}) : t("empty");
     byId("stats").title = root?.root || "";
@@ -264,7 +265,55 @@ function selectMatch(id) {
     return preview(id);
 }
 
+function graphLink(kind, fields) {
+    return "ucg://v1/"+kind+"?"+new URLSearchParams({label:label.value,...fields});
+}
+async function copyGraphLink(item, link) {
+    try {
+        await navigator.clipboard.writeText(link);
+        item.textContent = t("linkCopied");
+        setTimeout(()=>item.textContent=t("copyLink"),1600);
+    } catch {
+        prompt(t("copyLink"),link);
+    }
+}
+byId("copyLink").hidden = embedded;
+function readLink(text) {
+    const url = new URL(text), p = url.searchParams;
+    const kind = url.pathname;
+    const fields = kind==="/symbol" ? ["label","name","mode","hash","line","column"] : ["label","id","batch"];
+    if (!text.startsWith("ucg://v1/"+kind.slice(1)+"?") || text.includes("#") || p.get("label")!==label.value ||
+        [...p.keys()].some(k=>!fields.includes(k) || p.getAll(k).length!==1)) throw Error("badLink");
+    const data = Object.fromEntries(p);
+    if (kind==="/activity" && /^[1-9]\d*$/.test(data.id) && /^\d+-\d+-\d+$/.test(data.batch)) return data;
+    if (kind!=="/symbol" || !data.name?.trim() || /[\x00-\x1f\/\\]/.test(data.name) ||
+        !["declarations","calls","related"].includes(data.mode)) throw Error("badLink");
+    if (p.has("hash") || p.has("line") || p.has("column")) {
+        if (!/^[a-f0-9]{64}$/.test(data.hash) || !/^[1-9]\d*$/.test(data.line) ||
+            !/^[1-9]\d*$/.test(data.column)) throw Error("badLink");
+        data.line = Number(data.line);
+        data.column = Number(data.column);
+    }
+    return data;
+}
 async function search(preferred = null) {
+    if (query.value.trim().startsWith("ucg:")) {
+        transport.reset();
+        ++requestId;
+        ++previewId;
+        try {
+            preferred = readLink(query.value.trim());
+            if (preferred.batch) {
+                resetView();
+                return await activityView.locate(preferred);
+            }
+            query.value = preferred.name;
+            choose(preferred.mode);
+        } catch {
+            resetView();
+            return error(Error("badLink"));
+        }
+    }
     transport.reset();
     previewId++;
     byId("clearQuery").hidden = !query.value;
@@ -305,16 +354,17 @@ async function search(preferred = null) {
     }));
     describeMatches(data);
     byId("map").hidden = !data.graph;
-    if (embedded && preferred?.hash) {
+    if (preferred?.hash) {
         const matches = data.rows.map((row,id) => ({row,id})).filter(({row}) =>
-            row.origin===preferred.origin && row.name===preferred.name && row.kind===preferred.kind &&
+            (!preferred.path || (row.origin===preferred.origin && row.name===preferred.name &&
+                row.kind===preferred.kind && row.path.endsWith("/"+preferred.path))) &&
             row.hash===preferred.hash && row.line===preferred.line && row.column===preferred.column &&
             (!preferred.configuration || row.clang?.configuration===preferred.configuration) &&
-            row.path.endsWith("/"+preferred.path) && !row.stale);
+            !row.stale);
         if (matches.length!==1) {
             await preview(undefined);
             error(Error("missingReference"));
-            transport.reject("missingReference");
+            transport.reject?.("missingReference");
             return;
         }
         const id = matches[0].id;
@@ -363,6 +413,8 @@ function graph(data, page = 0) {
             const row = found.rows[id];
             const name = edge.name || (key === "focus" ? data.name : key === "incoming" ? row.caller : row.clang?.name || row.name);
             const node = el("div",null,"node");
+            node.dataset.symbol = name;
+            activityView.mark(node);
             const focus = key === "focus";
             const symbol = button(focus && !data.related && found.count > 1 ? signature(row) : name, focus ? () => preview(id) : () => jump(name), "symbol");
             symbol.title = focus ? signature(row) : t("jump",{name});
@@ -409,6 +461,7 @@ function draw() {
     const svg = byId("edges");
     svg.setAttribute("viewBox","0 0 "+canvas.width+" "+canvas.height);
     svg.replaceChildren();
+    if (matchMedia("(max-width:690px)").matches) return;
     const center = document.querySelector("#focus .node").getBoundingClientRect();
     for (const node of document.querySelectorAll("#incoming .node,#outgoing .node")) {
         const rect = node.getBoundingClientRect();
@@ -468,6 +521,7 @@ function highlight(block, line, comment) {
 }
 
 async function preview(id, context = 12) {
+    byId("copyLink").disabled = true;
     transport.reset();
     excerptSize = context;
     const current = ++previewId;
@@ -501,6 +555,11 @@ async function preview(id, context = 12) {
     }
     byId("open").disabled = byId("copyCode").disabled = byId("pair").disabled = false;
     byId("more").disabled = context >= 600;
+    if (!embedded && mode!=="compare" && row.hash && !row.stale && row.column && row.line) {
+        const link = graphLink("symbol",{...found.lookup,hash:row.hash,line:row.line,column:row.column});
+        byId("copyLink").disabled = false;
+        byId("copyLink").onclick = event=>copyGraphLink(event.currentTarget,link);
+    }
     code.dataset.source = result.source.replace(/^[> ] +\d+  /gm,"");
     let comment = false;
     for (const line of result.source.split("\r\n")) {
@@ -658,5 +717,6 @@ document.onkeydown = event => {
 };
 /*EXPLORER*/
 /*EVIDENCE*/
+/*ACTIVITY*/
 paintLanguage();
 transport.start();
