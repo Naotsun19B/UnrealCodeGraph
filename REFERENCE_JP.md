@@ -148,6 +148,10 @@ $config.antigravity | ConvertTo-Json -Depth 8
 
 ## ホストアプリに GUI を埋め込む
 
+独自 UI を使う場合は `--embed` の子プロセスに `UCG_EMBED_DATA_ONLY=1` を設定します。
+バージョン1の ready 応答には HTML の代わりに `dataOnly: true` が入り、同じ固定ラベルの
+JSON 要求を標準入出力で利用できます。旧版が返す HTML は実行せず破棄してください。
+
 ```text
 bin\ucg-desktop.exe --embed --db "C:\Work\game.db" --label game
 ```

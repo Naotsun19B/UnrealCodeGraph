@@ -237,6 +237,11 @@ The result still carries the original uncertainty of the analysis.
 
 ## Embed the explorer in a host
 
+For a custom UI, set `UCG_EMBED_DATA_ONLY=1` on the `--embed` child process.
+The version 1 ready message contains `dataOnly: true` instead of the HTML field.
+Use the same fixed-label JSON requests directly over the pipes. Older versions may
+still return HTML. Discard it without evaluation when using your own renderer.
+
 ```text
 bin\ucg-desktop.exe --embed --db "C:\Work\game.db" --label game
 ```

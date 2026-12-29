@@ -170,9 +170,11 @@ try {
     assert.equal((await evaluate(activity)).events.length,10);
     const embeddedActivity = () => {
         const requests = ["Demo","Other"].map((label,id)=>JSON.stringify({id,command:{op:"activity",label}}));
-        return String(execFileSync(join(bin,"ucg-desktop.exe"),["--embed","--db",db,"--label","Demo"],{
-            env:{...process.env,USERPROFILE:folder},input:requests.join("\n")+"\n"
-        })).trim().split("\n").slice(1).map(line=>JSON.parse(line).data);
+        const [ready,...responses] = String(execFileSync(join(bin,"ucg-desktop.exe"),["--embed","--db",db,"--label","Demo"],{
+            env:{...process.env,USERPROFILE:folder,UCG_EMBED_DATA_ONLY:"1"},input:requests.join("\n")+"\n"
+        })).trim().split("\n").map(line=>JSON.parse(line));
+        assert.deepEqual(ready,{type:"ready",version:1,label:"Demo",dataOnly:true});
+        return responses.map(response=>response.data);
     };
     assert.equal(embeddedActivity()[0].events.length,0);
     await evaluate('api("activitySettings",{label:"Demo",enabled:false,readers:true})');
