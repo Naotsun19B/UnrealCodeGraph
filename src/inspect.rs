@@ -35,6 +35,10 @@ pub(super) struct Item {
     /// Request bounded, verified original call or definition spans.
     #[serde(default, rename = "source")]
     wants_source: bool,
+
+    /// Emit portable citations only on explicit request.
+    #[serde(default, rename = "link")]
+    wants_link: bool,
 }
 
 impl FromStr for Item {
@@ -51,6 +55,11 @@ pub(super) fn is_valid(items: &[Item]) -> bool {
         && items.iter().all(|item| {
             !item.label.trim().is_empty()
                 && !item.name.trim().is_empty()
+                && (!item.name.starts_with("ucg:")
+                    || (item.against.is_none()
+                        && !item.is_call_search
+                        && ucg::links::parse(&item.label, &item.name).is_ok()))
+                && !(item.wants_link && item.against.is_some())
                 && item
                     .against
                     .as_ref()
@@ -201,22 +210,64 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
     let mut files = Vec::new();
     let mut results = Vec::new();
     for item in items {
-        let scope = if item.is_call_search {
+        let reference = item
+            .name
+            .starts_with("ucg:")
+            .then(|| ucg::links::parse(&item.label, &item.name))
+            .transpose()?;
+        let name = reference
+            .as_ref()
+            .map_or(item.name.as_str(), |link| link.name.as_str());
+        let is_call_search =
+            item.is_call_search || reference.as_ref().is_some_and(|link| link.is_call_search);
+        let scope = if is_call_search {
             Scope::InspectCalls
         } else {
             Scope::GraphDeclarations
         };
-        let before = index::lookup_scope(connection, &item.label, &item.name, scope)?;
+        let before = index::lookup_scope(connection, &item.label, name, scope)?;
         let Some(label) = &item.against else {
+            let facts = before["matches"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut position = None;
+            if let Some((hash, line, column)) =
+                reference.as_ref().and_then(|link| link.pin.as_ref())
+            {
+                let mut matches = facts.iter().enumerate().filter(|(_, fact)| {
+                    fact["hash"] == hash.as_str()
+                        && fact["line"] == *line
+                        && fact["column"] == *column
+                        && fact["stale"] == false
+                });
+                position = matches.next().map(|(index, _)| index);
+                if position.is_none() || matches.next().is_some() {
+                    results.push(json!({"label":item.label,"status":"missing_reference",
+                        "fallback":true,"matches":[]}));
+                    continue;
+                }
+            }
             let mut summary = summarize(&before, &mut files, brief, item.wants_source);
-            if item.is_call_search {
+            if let Some(index) = position {
+                summary["linked_match"] = json!(index);
+            }
+            if item.wants_link {
+                for (index, fact) in facts.iter().enumerate() {
+                    if let Some(link) = ucg::links::format(&item.label, name, is_call_search, fact)
+                    {
+                        summary["matches"][index]["link"] = json!(link);
+                    }
+                }
+            }
+            if is_call_search {
                 // A spelling search cannot establish that these sites call this definition.
                 // Supply a separate, bounded candidate only when the request opts into source.
                 if item.wants_source {
                     let declarations = index::lookup_scope(
                         connection,
                         &item.label,
-                        &item.name,
+                        name,
                         Scope::GraphDeclarations,
                     )?;
                     let candidate = &declarations["matches"][0];
@@ -361,6 +412,7 @@ mod tests {
             against: None,
             is_call_search: true,
             wants_source: false,
+            wants_link: false,
         };
         let output = batch(&connection, &[item], true)?;
         let result = &output["results"][0];
@@ -407,6 +459,7 @@ mod tests {
             against: None,
             is_call_search,
             wants_source: true,
+            wants_link: false,
         });
         let result = batch(&connection, &items, true)?;
         assert_eq!(result["results"][0]["matches"][0]["source"], body);
@@ -441,6 +494,7 @@ mod tests {
             against: None,
             is_call_search,
             wants_source: false,
+            wants_link: false,
         });
         let output = batch(&connection, &items, true)?;
         for position in 0..2 {
@@ -467,6 +521,7 @@ mod tests {
             against: None,
             is_call_search: false,
             wants_source: false,
+            wants_link: false,
         });
         let output = batch(&connection, &items, true)?;
         let results = &output["results"];
