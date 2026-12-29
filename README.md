@@ -97,6 +97,13 @@ does not prove that an API was removed.
 - Use **Manage** in the sidebar to check index freshness, rename a label, or remove an index.
   Removing an index leaves your source files untouched.
 
+### Follow an AI investigation
+
+Open **AI activity → Recording settings** and enable recording for the selected label.
+Run a query through the local MCP server, then filter by session or replay the sequence.
+To share a result, use **Copy UCG link** and paste the link into the search field with the
+same label selected. See [activity and citations](REFERENCE.md#activity-and-citations).
+
 ## AI benchmark
 
 In a six-question C++ lookup task, all three clients scored **18/18** using compact,
@@ -145,6 +152,10 @@ matching toolchain. Review the [analysis plan, Blueprint support, and MCP settin
 before running it on a project, and verify against the original source whenever `fallback` is true.
 
 ## Local data and privacy
+
+- MCP activity and embedded access are both off by default. The optional local activity
+  database includes session titles, IDs and symbol names. Clearing search history leaves
+  this log intact. Use **AI activity → Recording settings → Clear log** to remove it.
 
 - The standalone GUI binds to a random port on `127.0.0.1`. Keep the session URL private.
 - Startup choice, language, theme, editor preference, up to eight recent database paths, and

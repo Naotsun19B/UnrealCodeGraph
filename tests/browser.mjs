@@ -119,6 +119,69 @@ try {
     await command("Emulation.clearDeviceMetricsOverride");
     const tree = await command("Accessibility.getFullAXTree");
     assert(tree.nodes.some(node=>node.role.value==="separator" && node.name?.value==="グラフの高さ"));
+    await evaluate('label.value="Demo";workspace();choose("declarations");query.value="Run";search()');
+    const inspect = (session,name="Run") => JSON.parse(execFileSync(join(bin,"ucg.exe"),["--db",db,"mcp","--brief"],{
+        env:{...process.env,USERPROFILE:folder,UCG_SESSION_ID:session,UCG_SESSION_NAME:"Review"},
+        input:JSON.stringify({jsonrpc:"2.0",method:"tools/call",id:1,params:{name:"inspect",
+            arguments:{items:[{label:"Demo",name,link:true},{label:"Demo",name:"Missing"}]}}})+"\n"
+    }));
+    const activity = 'api("activity",{label:"Demo"})';
+    const evidence = name=>JSON.parse(inspect("disabled",name).result.content[0].text).results[0];
+    const citation = evidence("Run").matches[1].link;
+    assert.match(citation,/^ucg:\/\/v1\/symbol\?label=Demo&name=Run&mode=declarations&hash=/);
+    assert.equal(evidence(citation).linked_match,1);
+    assert.equal(evidence(citation.replace(/hash=[^&]+/,"hash="+"0".repeat(64))).status,"missing_reference");
+    assert(inspect("disabled",citation.replace("Demo","Other")).error);
+    assert(inspect("disabled",citation+"&name=Other").error);
+    assert.equal((await evaluate(activity)).events.length,0);
+    await evaluate('api("activitySettings",{label:"Demo",enabled:true,readers:false,days:3,capacity:10})');
+    inspect("one");inspect("one");inspect("two");
+    const log = await evaluate(activity);
+    assert.equal(log.events.length,6);
+    assert.equal(log.events[1].hits.length,2);
+    assert.equal(log.events[1].session,"two");
+    assert.equal(log.events[1].batch,log.events[0].batch);
+    assert(!JSON.stringify(log).includes("Overloads.cpp"));
+    assert(!JSON.stringify(log).includes("First();"));
+    await evaluate('byId("activity").open=true');
+    await until(()=>evaluate('byId("events").childElementCount===6'));
+    await evaluate('byId("sessions").value="one";byId("sessions").onchange()');
+    assert.equal(await evaluate('byId("events").childElementCount'),4);
+    const event = log.events[1];
+    await evaluate('query.value="ucg://v1/activity?label=Demo&id='+event.id+'&batch='+event.batch+'";search()');
+    assert.equal(await evaluate('byId("sessions").value'),"two");
+    await evaluate('byId("eventInfo").querySelector("button.primary").click()');
+    await until(()=>evaluate('!!found && selected!==undefined'));
+    await evaluate('selectMatch(1)');
+    const link = await evaluate('graphLink("symbol",{...found.lookup,hash:found.rows[1].hash,line:found.rows[1].line,column:found.rows[1].column})');
+    await evaluate('query.value='+JSON.stringify(link)+';search()');
+    assert.equal(await evaluate('selected'),1);
+    await evaluate('query.value='+JSON.stringify(citation)+';search()');
+    assert.equal(await evaluate('selected'),1);
+    await evaluate('query.value='+JSON.stringify(link.replace(/hash=[^&]+/,"hash="+"0".repeat(64)))+';search()');
+    assert(await evaluate('selected===undefined && !byId("notice").hidden'));
+    await evaluate('query.value="Run";search()');
+    for (const width of [390,320]) {
+        await command("Emulation.setDeviceMetricsOverride",{width,height:780,deviceScaleFactor:2,mobile:true});
+        assert(await evaluate('document.documentElement.scrollWidth<=window.innerWidth'),"Overflow at "+width);
+    }
+    await command("Emulation.clearDeviceMetricsOverride");
+    for (let index=0;index<3;++index) inspect("three",citation);
+    assert.equal((await evaluate(activity)).events.length,10);
+    const embeddedActivity = () => {
+        const requests = ["Demo","Other"].map((label,id)=>JSON.stringify({id,command:{op:"activity",label}}));
+        return String(execFileSync(join(bin,"ucg-desktop.exe"),["--embed","--db",db,"--label","Demo"],{
+            env:{...process.env,USERPROFILE:folder},input:requests.join("\n")+"\n"
+        })).trim().split("\n").slice(1).map(line=>JSON.parse(line).data);
+    };
+    assert.equal(embeddedActivity()[0].events.length,0);
+    await evaluate('api("activitySettings",{label:"Demo",enabled:false,readers:true})');
+    inspect("disabled");
+    const [allowed, denied] = embeddedActivity();
+    assert.equal(allowed.events.length,10);
+    assert.equal(allowed.events[1].name,"Run");
+    assert.equal(denied.error,"wrongLabel");
+    assert.equal((await evaluate('api("activitySettings",{label:"Demo",clear:true})')).events.length,0);
     await evaluate('byId("exit").click()');
     await testEmbed({bin,db,source,launch,command,evaluate,until});
     console.log("Browser regression checks passed");

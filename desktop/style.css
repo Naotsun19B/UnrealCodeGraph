@@ -335,4 +335,35 @@ header button,#clearQuery { padding:var(--s6) }
 #sides .difference { background:var(--current); color:var(--text-primary); font-weight:600 }
 #sides .difference .gutter { color:var(--text-primary) }
 @media(max-width:690px) { #sides {grid-template-columns:1fr} #sides pre {height:30vh} }
+
+#activity { margin-block:12px; border:1px solid var(--border-strong); padding:12px; border-radius:10px; background:var(--bg-surface) }
+#activity summary { cursor:pointer; font-weight:600 }
+#activity .tools { flex-wrap:wrap; margin-top:10px }
+#activity :is(input,select) { min-width:0; max-width:100%; width:auto }
+#activity input[type=range] { flex:1 1 120px }
+#activity label { display:flex; align-items:center; gap:6px }
+#activityStats,#eventInfo small,.activityRow small { color:var(--text-secondary); font:var(--meta); display:block; margin-block:6px }
+#activityBody { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:12px }
+#events,#eventInfo { max-height:260px; overflow:auto; overflow-wrap:anywhere }
+#events .activityRow { display:block; text-align:left; width:100%; white-space:normal; height:auto; padding:8px }
+#events .activityRow[aria-current=true] { background:var(--accent-container) }
+.activityHit { padding:6px 0; border-bottom:1px solid var(--border-subtle) }
+#canvas .node[data-step]::before { content:"#" attr(data-step); font:var(--meta); background:var(--bg-raised); padding:4px }
+/* A vertical call path keeps the selected definition and both directions within reach. */
+@media(max-width:690px) {
+    #activityBody { grid-template-columns:minmax(0,1fr) }
+    #events { max-height:160px }
+    #results:has(#map:not([hidden])) { grid-template-rows:auto 1fr; gap:12px }
+    #canvas { grid-template-columns:minmax(0,1fr); min-width:0; padding:12px; gap:12px }
+    #canvas>div { gap:8px; width:100% }
+    #canvas .node { width:100%; min-width:0; max-width:100%; height:auto }
+    #canvas .node button { min-height:40px; max-width:100%; text-align:left }
+    #focus::before,#focus::after { content:"↓"; color:var(--text-secondary); font-size:20px }
+    #edges,#heightGrip { display:none }
+    #graph { touch-action:pan-y; max-height:58dvh }
+    #search input,#search button,#modes button,.tools button { min-height:42px }
+    #search input { font-size:16px }
+    #modes { flex-wrap:wrap }
+    #split,#results,#map,#preview,main,header { min-width:0; max-width:100% }
+}
 [data-host="embedded"] :is(#db,#manage,aside .pair,#asset,aside footer,#editor,#open,#copy,#copyCode,#macroView,#svg,#png,#keyHelp dt:has(+ dd[data-text="open"]),#keyHelp dd[data-text="open"]) { display:none }

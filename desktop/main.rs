@@ -71,6 +71,7 @@ fn page(language: &str, theme: &str, is_embedded: bool) -> String {
         .replace("/*TRANSPORT*/", include_str!("transport.js"))
         .replace("/*EXPLORER*/", include_str!("explorer.js"))
         .replace("/*EVIDENCE*/", include_str!("evidence.js"))
+        .replace("/*ACTIVITY*/", include_str!("activity.js"))
 }
 
 /// Verify host, origin and a secret never sent in a browser navigation request.

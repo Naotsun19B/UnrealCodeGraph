@@ -48,6 +48,33 @@
 </aside>
 <main>
   <header><button id="backNav" data-aria="backNav" disabled>←</button><button id="forwardNav" data-aria="forwardNav" disabled>→</button><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="en">English</option><option value="ja">日本語</option></select><button id="keys" data-aria="shortcuts"></button><select id="editor" data-aria="editor"><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
+  <details id="activity">
+    <summary data-text="activity"></summary>
+    <div class="tools">
+      <select id="sessions" data-aria="sessions"></select>
+      <select id="filterActivity" data-aria="filterActivity">
+        <option value="all" data-text="allQueries"></option>
+        <option value="fallback" data-text="needsCheck"></option>
+        <option value="repeat" data-text="repeated"></option>
+      </select>
+      <button id="liveActivity" aria-pressed="true" data-text="liveActivity"></button>
+      <button id="playActivity" data-text="playActivity"></button>
+      <input type="range" id="timeActivity" min="0" value="0" data-aria="playActivity">
+    </div>
+    <div id="activityStats" role="status"></div>
+    <div id="activityBody"><div id="events"></div><div id="eventInfo"></div></div>
+    <details id="logOptions"><summary data-text="logOptions"></summary>
+      <p data-text="logNotice"></p>
+      <form class="tools" id="logSettings">
+        <label><input type="checkbox" id="recordActivity"><span data-text="recordActivity"></span></label>
+        <label><input type="checkbox" id="readActivity"><span data-text="readActivity"></span></label>
+        <label><input type="number" id="keepDays" min="1" max="90" required><span data-text="keepDays"></span></label>
+        <label><input type="number" id="keepCount" min="10" max="5000" required><span data-text="keepCount"></span></label>
+        <button class="primary" data-text="saveActivity"></button>
+        <button type="button" id="deleteActivity" data-text="deleteActivity"></button>
+      </form>
+    </details>
+  </details>
   <form id="search" role="search" data-aria="symbol">
     <div class="bar"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
       <input id="query" aria-keyshortcuts="Control+k" data-placeholder="query" autocomplete="off" required data-aria="symbol">
@@ -79,6 +106,7 @@
           <div id="path"></div>
           <div class="tools">
             <button id="more" data-text="more"></button><button id="copyCode" data-text="copyCode"></button>
+            <button id="copyLink" data-text="copyLink" disabled></button>
             <button id="pair" data-text="pair"></button>
             <button id="share" class="primary" data-text="share" hidden disabled></button>
             <button id="macroView" data-text="macroView"></button>

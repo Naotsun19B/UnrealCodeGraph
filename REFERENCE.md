@@ -205,6 +205,36 @@ Brief responses may include a compact signature or hash-verified source snippet.
 `fallback`, staleness, recovery, and ambiguity indicators when summarizing results, and read
 the relevant file locally whenever the included evidence is insufficient.
 
+## Activity and citations
+
+The standalone GUI controls recording and embedded read access separately per Windows
+profile, database, indexed root and label. Enabling embedded access exposes session titles,
+IDs and evidence summaries to all viewers of that binding. The log under
+`%USERPROFILE%\.unrealcodegraph\*.activity.db` omits source excerpts and raw requests.
+Treat names as sensitive. Recording starts on opt-in and is best effort. A busy log may
+drop events. Disabling recording leaves existing entries intact.
+
+The default is 14 days and 1,000 items. Expired items disappear from reads and are pruned
+on writes or settings changes. Only the latest 200 items and up to eight hits each are
+displayed. Replay marks matching names in the current graph. It cannot restore old files.
+Time and UTF-8 response text bytes count each MCP batch once in the filtered view.
+They are not model token counts. Supply `UCG_SESSION_NAME` for display. Grouping uses the
+first available value from `UCG_SESSION_ID`, `PASEO_AGENT_ID`, `CODEX_THREAD_ID`,
+`CLAUDE_CODE_SESSION_ID`, or a connection ID. Use a dedicated process for each session.
+
+Request citations only when needed with `{"items":[{"label":"game","name":"Run","link":true}]}`.
+Pass a returned match's `link` back as `name` with the same explicit label. Omit `calls`
+and `against` on input links. The zero-based `linked_match` identifies the verified row.
+Missing, stale or ambiguous positions return `missing_reference` with `fallback=true`.
+The result still carries the original uncertainty of the analysis.
+
+- `ucg://v1/symbol?label=game&name=Run&mode=declarations` searches the current index.
+  Modes are `declarations`, `calls` and GUI-only `related`. A pin adds the file's BLAKE3
+  `hash` and one-based `line` and `column`. Only matches in the returned set can be verified.
+- `ucg://v1/activity?label=game&id=42&batch=10-20-3` opens a visible local event in the GUI.
+  Paste links into the search field. No OS protocol registration or network access is needed.
+  The host must choose the correct database. A link grants no access.
+
 ## Embed the explorer in a host
 
 ```text
@@ -249,8 +279,9 @@ callbacks. Implement `relay` by forwarding each `{type:"request",id,command}` me
 unchanged to the process in order (limiting each input line to 32,768 bytes including LF),
 and return the matching `{type:"result",id,data}`—including any `data.error`—within 60 seconds.
 Do not log messages, as they may contain file paths and source code. The fixed-label API
-accepts `init`, `search`, `neighbors`, `preview`, `pair`, `reference`, `clear`, and `check`.
-History is stored in memory only, and index management remains outside the panel.
+accepts `init`, `search`, `neighbors`, `preview`, `pair`, `reference`, `clear`, `check` and
+read-only `activity`. Panel search history stays in memory. The host may handle
+`activitySession` messages after validating the agent in the active workspace.
 
 After `initialized`, send `open` with either a symbol name or a complete reference. `selected`
 tracks preview changes and may carry a `null` reference when cleared. Only explicit user
