@@ -14,6 +14,12 @@ Under **Assets**, download the archive ending in `-windows-x64.zip` (the **Sourc
 archives do not include executables). To verify the download, run
 `Get-FileHash -Algorithm SHA256` on the ZIP file and compare the output with the accompanying `.zip.sha256` file.
 
+> **Published ZIP vs. `master`:** The published `v0.1.0` ZIP does not yet include features
+> added on `master` ahead of `v0.2.0`—specifically opt-in AI activity recording and timeline
+> replay, `ucg://` citation links and re-verification, and data-only `--embed`
+> (`UCG_EMBED_DATA_ONLY=1`). Build from source (or use a newer release once published) to use
+> those features.
+
 ![The call graph for SimulateMovement showing two callers, two callees, and a source preview](examples/explorer-en.png)
 
 ## Try the included example
@@ -99,10 +105,50 @@ does not prove that an API was removed.
 
 ### Follow an AI investigation
 
-Open **AI activity → Recording settings** and enable recording for the selected label.
-Run a query through the local MCP server, then filter by session or replay the sequence.
-To share a result, use **Copy UCG link** and paste the link into the search field with the
-same label selected. See [activity and citations](REFERENCE.md#activity-and-citations).
+Open **AI activity → Recording settings** for the selected label to configure local MCP
+activity logging. Both **Record MCP activity** and **Allow embedded access** are off by
+default, and are stored per Windows profile, database, indexed root, and label.
+
+- **What is saved and retention:** Records session identifiers, session titles, queried
+  symbols, and result summaries under `%USERPROFILE%\.unrealcodegraph\*.activity.db`
+  (source excerpts and raw requests are omitted). Retention defaults to **14 days** and
+  **1,000 entries** (configurable from 1–90 days and 10–5,000 entries; the UI displays the
+  latest 200 entries). Clearing search history does not delete this log; use **Clear log**
+  in **Recording settings** to remove it.
+- **Embedded read access:** Enabling **Allow embedded access** exposes recorded session
+  titles, IDs, and summaries to all viewers of that label in an embedded host.
+- **Investigation timeline:** After running queries through the local MCP server on the
+  same database, filter by **Session** or query type (**All queries**, **Needs verification**,
+  **Repeated queries**), toggle **Auto-refresh**, and use **Replay** / **Pause** or the
+  timeline slider to step through matching symbol names in the current graph.
+- **`ucg://` links and re-verification:** Click **Copy UCG link** to copy a `ucg://v1/symbol`
+  link (optionally pinned with a BLAKE3 file `hash` and 1-based `line` and `column`), or copy
+  an activity event link (`ucg://v1/activity?label=...&id=...&batch=...`). Paste links into
+  the GUI search field with the same label selected, or pass a `ucg://v1/symbol` link as
+  `name` to MCP `inspect` to verify the exact row (`linked_match`, 0-based; stale, missing,
+  or ambiguous pins return `missing_reference` with `fallback=true`).
+- **Not an OS URL handler:** `ucg://` links are resolved only inside UnrealCodeGraph or an
+  integrating host app. UnrealCodeGraph does not register a Windows protocol handler, so
+  opening a raw `ucg://` link from another app will not launch it.
+
+![AI activity timeline showing recorded MCP queries for SimulateMovement](examples/activity-en.png)
+
+See [activity and citations](REFERENCE.md#activity-and-citations) for link formats and
+environment variables.
+
+### Embed in a host app and optional integrations
+
+External hosts can embed the explorer over stdio with `ucg-desktop.exe --embed --db PATH --label LABEL`
+without opening a browser or network port. For custom UIs, set `UCG_EMBED_DATA_ONLY=1` so the
+version 1 `ready` message returns `dataOnly: true` instead of HTML (verify `version` and
+`label`, and discard HTML from older binaries without evaluation). See
+[Embed the explorer in a host](REFERENCE.md#embed-the-explorer-in-a-host) for message limits,
+version checks, and security constraints.
+
+As an optional integration, [AgenticDevelopmentFramework (ADF)](https://github.com/Naotsun19B/AgenticDevelopmentFramework)
+provides project-dedicated MCP setup, automatic syntax index refreshes while connected, and a
+native [Paseo Code Graph](https://github.com/Naotsun19B/AgenticDevelopmentFramework/blob/master/docs/paseo-code-graph.md)
+panel (Japanese docs: [project setup](https://github.com/Naotsun19B/AgenticDevelopmentFramework/blob/master/docs/unreal-code-graph.md)).
 
 ## AI benchmark
 
@@ -135,7 +181,10 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 ```
 
 Copy the settings for your client from the JSON output (`mcp-config` does not modify client
-files). To open a different CLI database in the browser, run
+files), restart or reconnect the client's MCP server, and run a first lookup such as
+`inspect` with `{"items":[{"label":"GameEditor","name":"SimulateMovement"}]}` (or test the
+same call from the CLI via `& $ucg --db $db inspect '{"label":"GameEditor","name":"SimulateMovement"}'`).
+To open a different CLI database in the browser, run
 `.\bin\ucg-desktop.exe --browser --db C:\Work\game.db`.
 
 To share a single engine index across projects, replace the sample paths below with your own.
@@ -150,6 +199,16 @@ Run `index` again after edits, or keep `watch` running in a separate terminal.
 Optional Clang analysis may require generated headers, UBT response files, and a
 matching toolchain. Review the [analysis plan, Blueprint support, and MCP settings](REFERENCE.md)
 before running it on a project, and verify against the original source whenever `fallback` is true.
+
+### Upgrading from v0.1.0
+
+Before upgrading, stop all `watch` and `mcp` processes and keep your previous binary and
+database pair together until the new setup passes `doctor` and representative queries.
+Existing `v0.1.0` databases can still be read, but refreshing a label with `index` updates
+its syntax revision (`14` → `15`) and clears cached Clang units; re-run `analyze` or
+`analyze-project` to restore Clang evidence and populate the `call_sites` index for qualified
+call sampling. For the cleanest upgrade, create a fresh database—see
+[Version and database policy](REFERENCE.md#version-and-database-policy).
 
 ## Local data and privacy
 

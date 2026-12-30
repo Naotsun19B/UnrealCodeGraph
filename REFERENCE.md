@@ -214,13 +214,14 @@ IDs and evidence summaries to all viewers of that binding. The log under
 Treat names as sensitive. Recording starts on opt-in and is best effort. A busy log may
 drop events. Disabling recording leaves existing entries intact.
 
-The default is 14 days and 1,000 items. Expired items disappear from reads and are pruned
-on writes or settings changes. Only the latest 200 items and up to eight hits each are
-displayed. Replay marks matching names in the current graph. It cannot restore old files.
-Time and UTF-8 response text bytes count each MCP batch once in the filtered view.
-They are not model token counts. Supply `UCG_SESSION_NAME` for display. Grouping uses the
-first available value from `UCG_SESSION_ID`, `PASEO_AGENT_ID`, `CODEX_THREAD_ID`,
-`CLAUDE_CODE_SESSION_ID`, or a connection ID. Use a dedicated process for each session.
+The default is 14 days and 1,000 items (configurable from 1–90 days and 10–5,000 items).
+Expired items disappear from reads and are pruned on writes or settings changes. Only the
+latest 200 items and up to eight hits each are displayed. Replay marks matching names in the
+current graph. It cannot restore old files. Time and UTF-8 response text bytes count each MCP
+batch once in the filtered view. They are not model token counts. Supply `UCG_SESSION_NAME`
+for display. Grouping uses the first available value from `UCG_SESSION_ID`, `PASEO_AGENT_ID`,
+`CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`, or a connection ID. Use a dedicated process for
+each session.
 
 Request citations only when needed with `{"items":[{"label":"game","name":"Run","link":true}]}`.
 Pass a returned match's `link` back as `name` with the same explicit label. Omit `calls`
@@ -232,15 +233,20 @@ The result still carries the original uncertainty of the analysis.
   Modes are `declarations`, `calls` and GUI-only `related`. A pin adds the file's BLAKE3
   `hash` and one-based `line` and `column`. Only matches in the returned set can be verified.
 - `ucg://v1/activity?label=game&id=42&batch=10-20-3` opens a visible local event in the GUI.
-  Paste links into the search field. No OS protocol registration or network access is needed.
-  The host must choose the correct database. A link grants no access.
+  Paste links into the search field. No OS-wide URL protocol handler is registered and no
+  network access is needed—clicking a raw `ucg://` link in an external app will not launch
+  UnrealCodeGraph. The host must choose the correct database. A link grants no access.
 
 ## Embed the explorer in a host
 
 For a custom UI, set `UCG_EMBED_DATA_ONLY=1` on the `--embed` child process.
-The version 1 ready message contains `dataOnly: true` instead of the HTML field.
+The version 1 ready message contains `dataOnly: true` instead of the HTML field:
+`{"type":"ready","version":1,"label":"game","dataOnly":true}`.
 Use the same fixed-label JSON requests directly over the pipes. Older versions may
-still return HTML. Discard it without evaluation when using your own renderer.
+still return HTML; discard it without evaluation when using your own renderer. Always verify
+`version === 1`, `label`, and `dataOnly === true` before sending requests. To verify a binary
+before attaching a host, check `ucg --version` (and compare SHA-256 hashes when testing
+development builds that share the same `Cargo.toml` version string).
 
 ```text
 bin\ucg-desktop.exe --embed --db "C:\Work\game.db" --label game
@@ -313,9 +319,18 @@ session.
 ## Version and database policy
 
 The CLI version follows `Cargo.toml`. During `0.x`, minor releases may change JSON schemas and
-storage formats. SQLite caches carry application ID `0x55434731` and storage version `1`;
-recognized unversioned caches receive the marker on refresh, while unknown versions are
-rejected.
+storage formats. Development builds on `master` may add features—such as opt-in MCP activity
+recording, `ucg://` citations, and `UCG_EMBED_DATA_ONLY=1`—before the version string in
+`Cargo.toml` is bumped for a release; compare SHA-256 hashes rather than relying on `--version`
+alone when distinguishing pre-release builds from the published `v0.1.0` ZIP.
+
+SQLite caches carry application ID `0x55434731` and storage version `1`; recognized unversioned
+caches receive the marker on refresh, while unknown versions are rejected. In verified tests
+against a `v0.1.0` database (`syntax_revision = 14`, no `call_sites` table), read-only commands
+(`doctor`, `query`, `inspect`) continue to work, while running `index` upgrades the label's
+syntax revision (`14` → `15`) and clears previously cached Clang `units`. Re-running `analyze`
+or `analyze-project` rebuilds Clang units and creates the `call_sites` table used for qualified
+call sampling.
 
 Treat indexes as disposable caches. Keep the previous binary and database pair together until
 the replacement passes `doctor` and representative queries. When upgrading, stop all watchers

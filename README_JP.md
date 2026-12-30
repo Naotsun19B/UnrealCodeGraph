@@ -10,6 +10,8 @@ Windows x64 で Unreal Engine の C++ コードベースを探索するツール
 
 **Assets** から末尾が `-windows-x64.zip` のファイルをダウンロードしてください（**Source code** には実行ファイルが含まれません）。ダウンロードした ZIP を PowerShell の `Get-FileHash -Algorithm SHA256` で検証する場合は、同じ場所にある `.zip.sha256` の値と照合します。
 
+> **公開済み ZIP と `master` の違い:** 公開済みの `v0.1.0` ZIP には、`v0.2.0` に向けて `master` に追加された機能（オプトインの AI 探索履歴・調査タイムライン、`ucg://` 引用リンクと再照合、データ専用の `--embed` である `UCG_EMBED_DATA_ONLY=1`）はまだ含まれていません。これらの機能を使うにはソースからビルドするか、対応するリリース版を利用してください。
+
 ![SimulateMovement の呼び出し元・呼び出し先（各2件）と、下部のソースプレビューを表示した画面](examples/explorer-ja.png)
 
 ## 同梱サンプルを試す
@@ -58,10 +60,23 @@ GUI の検索結果はラベルごとに最大8件、グラフの呼び出し元
 
 ### AI の調査を追う
 
-単体版で対象ラベルを選び、**AI の探索履歴 → 記録設定** で記録を有効にします。
-同じ DB の MCP サーバーで照会すると、セッションごとに絞り込み、照会順を再生できます。
-**UCG リンクをコピー** で取得したリンクは、同じラベルを選んで検索欄に貼り付けます。
-詳しくは[探索履歴と引用リンク](REFERENCE_JP.md#探索履歴と引用リンク)を参照してください。
+単体版で対象ラベルを選び、**AI の探索履歴 → 記録設定** からローカルの MCP 探索記録を設定します。**MCP の探索を記録** と **埋め込み閲覧を許可** はどちらも初期状態でオフになっており、Windows ユーザー・DB・索引ルート・ラベルごとに保存されます。
+
+- **保存対象・保持・消去:** セッション ID、セッション名、照会したシンボル、結果の要約を `%USERPROFILE%\.unrealcodegraph\*.activity.db` に保存します（ソース抜粋やリクエスト全文は保存しません）。保持上限の初期値は **14 日間・1,000 件**（1〜90 日、10〜5,000 件で設定可能。画面には直近 200 件を表示）です。通常の検索履歴を消去してもこの記録は残ります。削除するには記録設定の **履歴を削除** を使います。
+- **埋め込み閲覧の許可:** **埋め込み閲覧を許可** を有効にすると、埋め込みホストからそのラベルを閲覧できる全員にセッション名・ID・要約が表示されます。
+- **調査タイムライン:** 同じ DB の MCP サーバーで照会すると、**セッション**（すべてのセッション／個別セッション）や種別（**すべての照会**／**要確認**／**重複した照会**）で絞り込み、**自動更新**、**再生**／**一時停止**、スライダーで現在のグラフ上に照会順を重ねて確認できます。
+- **`ucg://` リンクと再照合:** **UCG リンクをコピー** で `ucg://v1/symbol` リンク（位置固定時はファイルの BLAKE3 `hash` と 1 始まりの `line`・`column` を付加）を取得できます。探索履歴の各項目も `ucg://v1/activity?label=...&id=...&batch=...` としてコピーできます。同じラベルを選んで GUI の検索欄に貼り付けるか、`ucg://v1/symbol` を MCP の `inspect` の `name` に渡すと該当行を再照合できます（一致時は 0 始まりの `linked_match`、古い・不在・重複時は `missing_reference` と `fallback=true`）。
+- **OS の URL ハンドラーとは別物:** `ucg://` リンクは UnrealCodeGraph 本体または連携ホストの内部でのみ解釈されます。Windows のプロトコルハンドラーは登録されないため、他アプリから生の `ucg://` URL を開いても UnrealCodeGraph は起動しません。
+
+![SimulateMovement の MCP 照会を記録した AI の探索履歴タイムライン](examples/activity-ja.png)
+
+リンクの仕様や環境変数の詳細は[探索履歴と引用リンク](REFERENCE_JP.md#探索履歴と引用リンク)を参照してください。
+
+### ホストアプリへの埋め込みと任意の外部連携
+
+外部ホストは `ucg-desktop.exe --embed --db PATH --label LABEL` で、ブラウザーや待ち受けポートを開かずに標準入出力経由で探索機能を組み込めます。独自 UI を描画する場合は `UCG_EMBED_DATA_ONLY=1` を指定すると、バージョン 1 の `ready` 応答に HTML の代わりに `dataOnly: true` が返ります（`version` と `label` を検証し、旧版が返す HTML は実行せず破棄してください）。通信上限やバージョン確認、セキュリティ上の制約は[ホストアプリに GUI を埋め込む](REFERENCE_JP.md#ホストアプリに-gui-を埋め込む)を参照してください。
+
+任意の連携先として、[AgenticDevelopmentFramework (ADF)](https://github.com/Naotsun19B/AgenticDevelopmentFramework) ではプロジェクト専用の MCP 設定、接続中の構文索引の自動更新（[設定手順](https://github.com/Naotsun19B/AgenticDevelopmentFramework/blob/master/docs/unreal-code-graph.md)）、および Paseo 用のネイティブパネル（[Paseo で Code Graph を開く](https://github.com/Naotsun19B/AgenticDevelopmentFramework/blob/master/docs/paseo-code-graph.md)）を提供しています。
 
 ## AI ベンチマーク
 
@@ -87,7 +102,7 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 & $ucg --db $db mcp-config --brief
 ```
 
-出力された JSON から利用するクライアント用の設定をコピーして登録します（`mcp-config` はクライアントの設定ファイルを書き換えません）。CLI で作成した別の DB をブラウザーで開く場合は、`.\bin\ucg-desktop.exe --browser --db C:\Work\game.db` を実行してください。
+出力された JSON から利用するクライアント用の設定をコピーして登録し（`mcp-config` はクライアントの設定ファイルを書き換えません）、クライアントの MCP 接続を再読み込みしたうえで、最初の照会として `inspect` に `{"items":[{"label":"GameEditor","name":"SimulateMovement"}]}` を渡します（CLI から同じ照会を試す場合は `& $ucg --db $db inspect '{"label":"GameEditor","name":"SimulateMovement"}'`）。CLI で作成した別の DB をブラウザーで開く場合は、`.\bin\ucg-desktop.exe --browser --db C:\Work\game.db` を実行してください。
 
 複数のプロジェクトでエンジンの索引を共有する場合は、以下のパスを手元の環境に合わせて実行します。ソースを編集した後は `index` を再実行するか、別のターミナルで `watch` を常駐させておきます。
 
@@ -98,6 +113,10 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 ```
 
 オプションの Clang 解析を使う場合は、生成済みヘッダー、UBT の応答ファイル、対応するツールチェーンが必要になることがあります。プロジェクトへ適用する前に [解析計画、Blueprint の対応範囲、MCP 設定](REFERENCE_JP.md) を確認し、`fallback` が `true` の項目は元のソースと照合してください。
+
+### v0.1.0 から更新するとき
+
+更新前にすべての `watch` と `mcp` プロセスを停止し、新しい環境で `doctor` と代表的な検索が通るまで旧バイナリと旧 DB の組を保管してください。既存の `v0.1.0` DB はそのまま読み取れますが、`index` で更新すると構文リビジョンが `14` から `15` に上がり、保存済みの Clang 解析結果（`units`）は無効化されます。Clang 解析と修飾名呼び出しサンプリング用の `call_sites` 索引を使う場合は、`analyze` または `analyze-project` を再実行してください。もっとも確実な方法は新規 DB への作り直しです。詳しくは[バージョンと DB の更新](REFERENCE_JP.md#バージョンと-db-の更新)を参照してください。
 
 ## ローカルデータとプライバシー
 
