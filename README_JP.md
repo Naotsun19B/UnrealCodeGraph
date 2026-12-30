@@ -10,7 +10,8 @@ Windows x64 で Unreal Engine の C++ コードベースを探索するツール
 
 **Assets** から末尾が `-windows-x64.zip` のファイルをダウンロードしてください（**Source code** には実行ファイルが含まれません）。ダウンロードした ZIP を PowerShell の `Get-FileHash -Algorithm SHA256` で検証する場合は、同じ場所にある `.zip.sha256` の値と照合します。
 
-> **公開済み ZIP と `master` の違い:** 公開済みの `v0.1.0` ZIP には、`v0.2.0` に向けて `master` に追加された機能（オプトインの AI 探索履歴・調査タイムライン、`ucg://` 引用リンクと再照合、データ専用の `--embed` である `UCG_EMBED_DATA_ONLY=1`）はまだ含まれていません。これらの機能を使うにはソースからビルドするか、対応するリリース版を利用してください。
+> **[v0.2.0 の新機能](https://github.com/Naotsun19B/UnrealCodeGraph/releases/tag/v0.2.0)**
+> 記録を有効にすると、AI が MCP で調べた履歴をタイムラインで再生できます。`ucg://` リンクから参照位置を再照合して開けるほか、外部アプリは `UCG_EMBED_DATA_ONLY=1` で構造化データを取得できます。Clang を使う場合は、[v0.1.0 からの索引更新後に再解析](#v010-から更新するとき)してください。
 
 ![SimulateMovement の呼び出し元・呼び出し先（各2件）と、下部のソースプレビューを表示した画面](examples/explorer-ja.png)
 

@@ -14,11 +14,10 @@ Under **Assets**, download the archive ending in `-windows-x64.zip` (the **Sourc
 archives do not include executables). To verify the download, run
 `Get-FileHash -Algorithm SHA256` on the ZIP file and compare the output with the accompanying `.zip.sha256` file.
 
-> **Published ZIP vs. `master`:** The published `v0.1.0` ZIP does not yet include features
-> added on `master` ahead of `v0.2.0`—specifically opt-in AI activity recording and timeline
-> replay, `ucg://` citation links and re-verification, and data-only `--embed`
-> (`UCG_EMBED_DATA_ONLY=1`). Build from source (or use a newer release once published) to use
-> those features.
+> **New in [v0.2.0](https://github.com/Naotsun19B/UnrealCodeGraph/releases/tag/v0.2.0)**
+> Record MCP lookups with your permission, replay an investigation, and reopen verified
+> locations with `ucg://` links. Integrations can request structured data with
+> `UCG_EMBED_DATA_ONLY=1`. If you use Clang, rerun analysis after refreshing a v0.1.0 index.
 
 ![The call graph for SimulateMovement showing two callers, two callees, and a source preview](examples/explorer-en.png)
 

@@ -22,6 +22,8 @@ EXAMPLES = (
     "examples/explorer-ja.png",
     "examples/explorer-en-light.png",
     "examples/explorer-ja-light.png",
+    "examples/activity-en.png",
+    "examples/activity-ja.png",
 )
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT")
 
