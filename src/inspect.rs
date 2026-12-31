@@ -231,26 +231,18 @@ pub(super) fn batch(connection: &Connection, items: &[Item], brief: bool) -> Res
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let mut position = None;
-            if let Some((hash, line, column)) =
-                reference.as_ref().and_then(|link| link.pin.as_ref())
-            {
-                let mut matches = facts.iter().enumerate().filter(|(_, fact)| {
-                    fact["hash"] == hash.as_str()
-                        && fact["line"] == *line
-                        && fact["column"] == *column
-                        && fact["stale"] == false
-                });
-                position = matches.next().map(|(index, _)| index);
-                if position.is_none() || matches.next().is_some() {
-                    results.push(json!({"label":item.label,"status":"missing_reference",
-                        "fallback":true,"matches":[]}));
+            let mut summary = summarize(&before, &mut files, brief, item.wants_source);
+            if let Some(link) = &reference {
+                let resolution = ucg::links::resolve(link, facts, before["status"] == "truncated");
+                if let Some(fields) = resolution.as_object() {
+                    for (key, value) in fields {
+                        summary[key] = value.clone();
+                    }
+                }
+                if summary["status"] == "missing_reference" {
+                    results.push(summary);
                     continue;
                 }
-            }
-            let mut summary = summarize(&before, &mut files, brief, item.wants_source);
-            if let Some(index) = position {
-                summary["linked_match"] = json!(index);
             }
             if item.wants_link {
                 for (index, fact) in facts.iter().enumerate() {

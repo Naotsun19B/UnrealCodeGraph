@@ -67,7 +67,8 @@ const manager = byId("manager");
 byId("manage").onclick = () => {
     const root = roots.find(row => row.label === label.value);
     if (!root) return;
-    byId("managed").textContent = root.label;
+    byId("managed").textContent = root.label + (root.frozen ? " · "+t("frozen") : "");
+    byId("snapshotName").value = root.label+"@before";
     const date = root.checked ? new Date(root.checked*1000).toLocaleString(locale) : t("unknown");
     byId("details").textContent = root.root + "\n" + t("checked")+" · "+date+"\n"+t("dbSize")+" · "+
         (databaseBytes/1048576).toFixed(2)+" MiB";
@@ -79,7 +80,7 @@ byId("manage").onclick = () => {
 };
 byId("confirmation").oninput = () => byId("remove").disabled = byId("confirmation").value !== label.value;
 byId("closeManager").onclick = () => manager.close();
-for (const op of ["check","remove","rename"]) {
+for (const op of ["check","remove","rename","freeze"]) {
     byId(op).onclick = async () => {
         const actions = manager.querySelectorAll("button");
         for (const item of actions) item.disabled = true;
@@ -87,7 +88,7 @@ for (const op of ["check","remove","rename"]) {
         try {
             if (op === "check") byId("freshness").textContent = t("checking");
             const data = await api(op,{database:byId("workspace").title,label:label.value,
-                replacement:byId("replacement").value,confirm:byId("confirmation").value});
+                replacement:byId(op==="freeze"?"snapshotName":"replacement").value,confirm:byId("confirmation").value});
             if (op === "check") byId("freshness").textContent = t(data.fresh ? "clean" : "dirty");
             else {manager.close();show(data);}
         } catch (reason) {

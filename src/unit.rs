@@ -166,6 +166,7 @@ impl Request {
         let fingerprint = serde_json::to_vec(&("dispatch-v3", directory, options, wrapper))?;
         let config = blake3::hash(&fingerprint).to_string();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::index::maintenance::require_live(&transaction, label)?;
         transaction.execute_batch(REQUESTS)?;
         let revisions = revisions(&transaction, label)?;
         let hash: String = transaction
@@ -198,6 +199,7 @@ impl Request {
     /// A stale completion must never displace a more recent result.
     fn publish(&self, connection: &mut Connection, report: &Value) -> Result<()> {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::index::maintenance::require_live(&transaction, &self.label)?;
         let current: i64 = transaction.query_row(
             "SELECT serial FROM requests WHERE label=? AND path=? AND config=?",
             params![self.label, self.path, self.config],

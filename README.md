@@ -124,8 +124,10 @@ default, and are stored per Windows profile, database, indexed root, and label.
   link (optionally pinned with a BLAKE3 file `hash` and 1-based `line` and `column`), or copy
   an activity event link (`ucg://v1/activity?label=...&id=...&batch=...`). Paste links into
   the GUI search field with the same label selected, or pass a `ucg://v1/symbol` link as
-  `name` to MCP `inspect` to verify the exact row (`linked_match`, 0-based; stale, missing,
-  or ambiguous pins return `missing_reference` with `fallback=true`).
+  `name` to MCP `inspect` to verify the exact row (zero-based `linked_match`).
+- **Development builds after v0.2.0** can follow moved functions and types. Freeze an index
+  under **Manage** before refactoring, refresh the live label, then use **Compare** to review
+  callers, callees and inheritance. See [snapshot and matching limits](REFERENCE.md#freeze-and-compare-indexes).
 - **Not an OS URL handler:** `ucg://` links are resolved only inside UnrealCodeGraph or an
   integrating host app. UnrealCodeGraph does not register a Windows protocol handler, so
   opening a raw `ucg://` link from another app will not launch it.

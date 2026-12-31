@@ -325,6 +325,16 @@ impl Session {
                 self.facts.clear();
                 self.roots("")
             }
+            "freeze" => {
+                ensure!(
+                    command["database"] == json!(self.database),
+                    "changedResults"
+                );
+                let destination = text("replacement");
+                index::maintenance::freeze(&self.database, label, destination)?;
+                self.facts.clear();
+                self.roots(destination)
+            }
             "rename" | "remove" => {
                 ensure!(
                     command["database"] == json!(self.database),
@@ -414,6 +424,23 @@ impl Session {
                     bail!("missing results")
                 };
                 let count = rows.len();
+                let mut status = status;
+                if matches!(mode, "calls" | "declarations") {
+                    if !text("link").is_empty() {
+                        let reference = ucg::links::parse(label, text("link"))?;
+                        ensure!(
+                            reference.name == name && reference.is_call_search == (mode == "calls"),
+                            "badLink"
+                        );
+                        status["reference"] =
+                            ucg::links::resolve(&reference, &rows, status["kind"] == "truncated");
+                    }
+                    for row in &mut rows {
+                        if let Some(link) = ucg::links::format(label, name, mode == "calls", row) {
+                            row["link"] = json!(link);
+                        }
+                    }
+                }
                 let graph =
                     if mode == "declarations" && rows.iter().any(|row| row["kind"] == "function") {
                         connections(&self.database, label, name, &mut rows)?

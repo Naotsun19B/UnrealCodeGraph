@@ -85,6 +85,7 @@
   <div id="notice" role="alert" hidden></div>
   <section id="welcome"><div class="motif">⑂</div><h2 id="intro"></h2><p id="tip"></p><div id="samples"></div></section>
   <div id="results" hidden>
+    <section id="graphDiff" hidden></section>
     <section id="map">
       <div class="sectionTitle"><h2 data-text="graph"></h2><small id="warning"></small>
         <div class="tools">
@@ -141,6 +142,9 @@
   <h3 id="managed"></h3><p id="details"></p>
   <button id="check" data-text="check"></button>
   <p id="freshness" role="status"></p>
+  <label for="snapshotName" data-text="freeze"></label>
+  <div class="pair"><input id="snapshotName" data-aria="freeze"><button id="freeze" data-text="freeze"></button></div>
+  <small data-text="snapshotHint"></small>
   <label for="replacement" data-text="checkLabel"></label>
   <div class="pair"><input id="replacement"><button id="rename" data-text="rename"></button></div>
   <label for="confirmation" data-text="confirmLabel"></label>

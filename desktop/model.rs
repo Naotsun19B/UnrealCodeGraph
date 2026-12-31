@@ -88,7 +88,7 @@ pub(super) fn run(
             return Ok(Update::Matches(status, rows(&lookup)?));
         }
         Action::Compare(left, right, name) => {
-            ensure!(!right.is_empty() && left != right, "different");
+            ensure!(!right.is_empty(), "different");
             let connection = index::reader(database)?;
             let snapshot = connection.unchecked_transaction()?;
             let comparison = index::compare_evidence(
@@ -98,8 +98,8 @@ pub(super) fn run(
             let mut matches = rows(&comparison["before"])?;
             let boundary = matches.len();
             matches.extend(rows(&comparison["after"])?);
-            let status =
-                json!({"kind":"compare","changes":comparison["changes"],"boundary":boundary});
+            let status = json!({"kind":"compare","changes":comparison["changes"],"boundary":boundary,
+                    "graph_diff":ucg::difference::compare(&snapshot,&left,&right,&name)?});
             return Ok(Update::Matches(status, matches));
         }
     };

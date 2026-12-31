@@ -205,6 +205,7 @@ pub fn refresh_with(
     check_storage(&connection)?;
     connection.execute_batch(SCHEMA)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    maintenance::require_live(&transaction, label)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.pragma_update(None, "user_version", STORAGE_VERSION)?;
     let compact = is_compact(&transaction)?;
@@ -404,6 +405,17 @@ pub fn lookup_scope(
     name: &str,
     scope: Scope,
 ) -> Result<Value> {
+    lookup_bounded(connection, label, name, scope, MATCH_LIMIT)
+}
+
+/// Allow comparison to cover more neighbors than the interactive preview.
+pub(crate) fn lookup_bounded(
+    connection: &Connection,
+    label: &str,
+    name: &str,
+    scope: Scope,
+    limit: usize,
+) -> Result<Value> {
     let metadata = connection
         .query_row(
             "SELECT generation,build,engine FROM roots WHERE label=?",
@@ -437,7 +449,8 @@ pub fn lookup_scope(
             [],
             |row| row.get::<_, bool>(0),
         )?;
-    let mut statement = connection.prepare(&lookup_sql(method, scope, compact, has_sites))?;
+    let mut statement =
+        connection.prepare(&lookup_sql(method, scope, compact, has_sites, limit))?;
     let mut rows = if scope == Scope::InspectCalls {
         let class = owner.rsplit("::").next().unwrap_or_default();
         statement.query(params![label, engine, method, name, owner, class])?
@@ -463,9 +476,9 @@ pub fn lookup_scope(
         fact["stale"] = json!(!*fresh);
         matches.push(fact);
     }
-    let is_truncated = scope != Scope::All && matches.len() > MATCH_LIMIT;
+    let is_truncated = scope != Scope::All && matches.len() > limit;
     if is_truncated && !has_sites {
-        matches.truncate(MATCH_LIMIT);
+        matches.truncate(limit);
     }
     // Order the bounded sample locally. Sorting the full join can read thousands of
     // unrelated call-site pages before showing the first declaration of a common name.
@@ -487,7 +500,7 @@ pub fn lookup_scope(
             Some(_) if fact["resolution"] == "static" => 3,
             _ => 2,
         });
-        matches.truncate(MATCH_LIMIT);
+        matches.truncate(limit);
     }
     let status = if is_truncated {
         "truncated"
@@ -512,7 +525,7 @@ pub fn lookup_scope(
 }
 
 /// Filter by an indexed suffix before checking the full spelling and separator boundaries.
-fn lookup_sql(name: &str, scope: Scope, compact: bool, has_sites: bool) -> String {
+fn lookup_sql(name: &str, scope: Scope, compact: bool, has_sites: bool, maximum: usize) -> String {
     let join = if compact {
         "ON facts.file_id=files.id AND facts.label=files.label"
     } else {
@@ -530,7 +543,7 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool, has_sites: bool) -> Strin
         }
         Scope::Related => {
             filters.push_str(" AND facts.kind IN ('derived','registration','event','type','field','function','dependency')");
-            format!(" LIMIT {}", MATCH_LIMIT + 1)
+            format!(" LIMIT {}", maximum + 1)
         }
         Scope::Declarations
         | Scope::Calls
@@ -547,7 +560,7 @@ fn lookup_sql(name: &str, scope: Scope, compact: bool, has_sites: bool) -> Strin
                     " AND facts.kind IN ('type','field','function','macro_member','macro_type')"
                 },
             );
-            format!(" LIMIT {}", MATCH_LIMIT + 1)
+            format!(" LIMIT {}", maximum + 1)
         }
     };
     let order = if matches!(scope, Scope::GraphCalls | Scope::GraphDeclarations) {
@@ -671,7 +684,9 @@ fn overloads(before: &Value, after: &Value) -> Vec<Value> {
 pub fn compare(connection: &Connection, left: &str, right: &str, name: &str) -> Result<Value> {
     let before = lookup(connection, left, name)?;
     let after = lookup(connection, right, name)?;
-    Ok(compare_evidence(before, after))
+    let mut comparison = compare_evidence(before, after);
+    comparison["graph_diff"] = crate::difference::compare(connection, left, right, name)?;
+    Ok(comparison)
 }
 
 /// Share pairing and ambiguity rules with focused version comparisons.
@@ -790,7 +805,7 @@ mod tests {
         }
         let sql = format!(
             "EXPLAIN QUERY PLAN {}",
-            lookup_sql("prefixX", Scope::All, true, false)
+            lookup_sql("prefixX", Scope::All, true, false, MATCH_LIMIT)
         );
         let mut statement = connection.prepare(&sql)?;
         let plan = statement

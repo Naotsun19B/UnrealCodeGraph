@@ -43,6 +43,22 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 
 `symbol`、`impact`、`flow`、`overrides` は Clang の解析結果を使用します。オーバーライド候補だけでは実行時の呼び出し先を特定できません。また、`flow` が追跡できる値の受け渡しには制限があり、別名（エイリアス）を見落とすことがあります。Clang を使う `explore` や `trace` では、`--configuration` で解析構成の識別子を指定できます。`#ID` はそのレポート内でのみ有効です。`unit` と `path` には `analyze` が返した `source` と `configuration` をそのまま渡してください。Windows 環境でもパスの大文字・小文字や表記を変更しないでください。
 
+## 索引を凍結して比較する
+
+開発版（v0.2.0 ZIP の後）で利用できます。変更前に「管理」から「索引を凍結」を選び、変更後に元のラベルを更新します。「比較」で凍結したラベルを左、更新したラベルを右に指定し、修飾名を検索してください。件数を開くと該当する名前を確認できます。
+
+```powershell
+& $ucg --db $db freeze game game@before
+# After editing the source
+& $ucg --db $db rebuild game
+& $ucg --db $db compare game@before game Run
+```
+
+- 同じ DB に索引行を複製します。ソース本文は保存しません。元ファイルが変わると古い抜粋は表示できません。エンジンを参照する場合は `game@before@engine` も作成するため、追加のディスク容量が必要です。不要になったらゲーム側、エンジン側の順に削除できます。凍結ラベルは更新・watch・再解析を拒否します。凍結を認識しない旧版でこの DB に書き込まないでください。
+- `compare` の `graph_diff` は、CLI の `graph-diff` と通常の読み取り専用 MCP ツール `graph_diff`（引数 `left`、`right`、`name`）でも取得できます。inspect 専用構成では使えません。
+- `symbol`、`callers`、`callees`、`related` は追加、右側で見つからない、共通、同名候補に分かれます。呼び出し回数ではなく直接の相手を数え、同名のオーバーロードの関係はまとめて表示します。名前の一致だけでは実行時の呼び出しを証明できません。
+- 各側の `mode` は対象宣言に利用できた解析、`fallback` は構文情報への依存や取得範囲の制約を示します。宣言・呼び出し元の照会は各256件までです。`truncated`、`mode_mismatch`、`path_changed` に注意してください。検索範囲内に見つからなくても API の削除とは断定できません。
+
 ## Blueprint を調べる
 
 `ucg blueprint "Content/MyActor.uasset"` は、信頼できるクック前の単体エディターアセットを読み取ります。エディターの起動、プロジェクトのビルド、テキスト書き出しは不要です。対象はリトルエンディアン・256 MiB 以下で、パッケージ内の UE4 バージョンが 522、または UE5 バージョンが 1004 もしくは 1012〜1018 のファイルです。
@@ -136,8 +152,7 @@ $config.antigravity | ConvertTo-Json -Depth 8
 
 引用が必要なときは `inspect` に `{"items":[{"label":"game","name":"Run","link":true}]}` を渡します。
 各候補の `link` を同じラベルの `name` に入れて再照会できます。リンク入力時は `calls` と `against` を省略します。
-一致した行は0始まりの `linked_match`、位置が不明・古い・重複する場合は `missing_reference` と
-`fallback=true` が返ります。位置が一致しても解析上の候補が確定するわけではありません。
+開発版の関数・型リンクは位置に加え、パスに依存しない `identity` を持ちます。まず位置が一致すれば `resolution=exact` です。外れた場合は修飾名と構文上のシグネチャの指紋を使い、両側で取得できれば Clang の USR と canonical 型を優先します。一意に一致すれば `moved` となり、0始まりの `linked_match` が該当行を示します。同名候補は `candidates` として選択を保留し、見つからない場合は `not_found` と `status=missing_reference` を返します。旧形式や呼び出し箇所のリンクは位置照合のみです。
 
 - `ucg://v1/symbol?label=game&name=Run&mode=declarations` は現在の索引を検索します。
   モードは `declarations`、`calls`、GUI 専用の `related` です。位置固定時はファイルの BLAKE3

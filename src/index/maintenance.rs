@@ -20,6 +20,121 @@ pub fn owner(database: &Path, label: &str) -> Result<(PathBuf, Option<String>)> 
     )?)
 }
 
+/// Older databases have no snapshots.
+pub fn is_frozen(connection: &Connection, label: &str) -> Result<bool> {
+    Ok(connection.table_exists(None, "frozen_labels")?
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM frozen_labels WHERE label=?)",
+            [label],
+            |row| row.get(0),
+        )?)
+}
+
+/// Check inside the publishing transaction to prevent races with label replacement.
+pub(crate) fn require_live(connection: &Connection, label: &str) -> Result<()> {
+    ensure!(!is_frozen(connection, label)?, "frozen label");
+    Ok(())
+}
+
+/// Clone an index and its engine dependency atomically without reading source files.
+pub fn freeze(database: &Path, source: &str, destination: &str) -> Result<Value> {
+    ensure!(!destination.trim().is_empty(), "empty label");
+    let mut connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::check_storage(&connection)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction
+        .execute_batch("CREATE TABLE IF NOT EXISTS frozen_labels(label TEXT PRIMARY KEY)")?;
+    let engine: Option<String> =
+        transaction.query_row("SELECT engine FROM roots WHERE label=?", [source], |row| {
+            row.get(0)
+        })?;
+    let dependency = engine.as_ref().map(|_| format!("{destination}@engine"));
+    if let (Some(original), Some(snapshot)) = (&engine, &dependency) {
+        copy_label(&transaction, original, snapshot, None)?;
+    }
+    copy_label(&transaction, source, destination, dependency.as_deref())?;
+    transaction.commit()?;
+    Ok(json!({"label":destination,"frozen":true,"engine":dependency}))
+}
+
+/// Remap all file identifiers. Never copy pending analysis reservations.
+fn copy_label(
+    connection: &Connection,
+    source: &str,
+    destination: &str,
+    engine: Option<&str>,
+) -> Result<()> {
+    let labels = [destination, source];
+    ensure!(
+        !connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE label=?)",
+            [destination],
+            |row| row.get::<_, bool>(0)
+        )?,
+        "duplicate label"
+    );
+    ensure!(
+        connection.execute(
+            "INSERT INTO roots(label,root,engine,build,generation)
+        SELECT ?1,root,?3,build,generation FROM roots WHERE label=?2",
+            rusqlite::params![destination, source, engine]
+        )? == 1,
+        "unknown label"
+    );
+    connection.execute("INSERT INTO frozen_labels VALUES(?)", [destination])?;
+    connection.execute(
+        "INSERT INTO files(label,path,hash,module,recovered)
+        SELECT ?1,path,hash,module,recovered FROM files WHERE label=?2",
+        labels,
+    )?;
+    if is_compact(connection)? {
+        connection.execute(
+            "INSERT INTO facts(label,file_id,name,kind,data)
+            SELECT ?1,new.id,f.name,f.kind,f.data FROM facts f
+            JOIN files old ON old.id=f.file_id
+            JOIN files new ON new.label=?1 AND new.path=old.path WHERE f.label=?2",
+            labels,
+        )?;
+        if connection.table_exists(None, "call_sites")? {
+            connection.execute(
+                "INSERT INTO call_sites(file_id,target,offset)
+                SELECT new.id,site.target,site.offset FROM files old
+                JOIN files new ON new.label=?1 AND new.path=old.path
+                JOIN call_sites site ON site.file_id=old.id WHERE old.label=?2",
+                labels,
+            )?;
+        }
+    } else {
+        connection.execute(
+            "INSERT INTO facts(label,path,name,kind,data)
+            SELECT ?1,path,name,kind,data FROM facts WHERE label=?2",
+            labels,
+        )?;
+    }
+    connection.execute(
+        "INSERT INTO units(label,path,config,report,generation)
+        SELECT ?1,path,config,json_set(report,'$.label',?1),generation FROM units WHERE label=?2",
+        labels,
+    )?;
+    for table in ["syntax_versions", "refresh_times"] {
+        if connection.table_exists(None, table)? {
+            let field = if table == "syntax_versions" {
+                "revision"
+            } else {
+                "checked"
+            };
+            connection.execute(
+                &format!(
+                    "INSERT INTO {table}(label,{field})
+                SELECT ?1,{field} FROM {table} WHERE label=?2"
+                ),
+                labels,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Count logical SQLite pages, including committed pages still in the WAL.
 pub fn list(database: &Path) -> Result<Value> {
     let connection = reader(database)?;
@@ -42,6 +157,12 @@ pub fn list(database: &Path) -> Result<Value> {
             "engine":row.get::<_,Option<String>>(2)?,"generation":row.get::<_,i64>(3)?,
             "files":row.get::<_,i64>(4)?,"units":row.get::<_,i64>(5)?}),
         );
+    }
+    for item in &mut labels {
+        item["frozen"] = json!(is_frozen(
+            &connection,
+            item["label"].as_str().unwrap_or_default()
+        )?);
     }
     if connection.table_exists(None, "refresh_times")? {
         let mut dates = connection.prepare("SELECT checked FROM refresh_times WHERE label=?")?;
@@ -85,6 +206,7 @@ pub fn rename(database: &Path, label: &str, replacement: &str) -> Result<()> {
         "syntax_versions",
         "units",
         "refresh_times",
+        "frozen_labels",
     ] {
         if transaction.table_exists(None, table)? {
             transaction.execute(
@@ -124,6 +246,7 @@ pub fn remove(database: &Path, label: &str) -> Result<Value> {
         "units",
         "syntax_versions",
         "refresh_times",
+        "frozen_labels",
     ] {
         if transaction.table_exists(None, table)? {
             transaction.execute(&format!("DELETE FROM {table} WHERE label=?"), [label])?;

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {testEmbed} from "./embed.mjs";
 import {spawn, execFileSync} from "node:child_process";
-import {mkdtempSync, writeFileSync, readFileSync} from "node:fs";
+import {mkdtempSync, writeFileSync, readFileSync, renameSync} from "node:fs";
 import {rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
@@ -33,9 +33,11 @@ try {
     writeFileSync(source, "#define INC(x) x + 1\nvoid First(){} void Second(){}\n"+
         "void Run(int){First();} void Run(float){Second();}\nint value=INC(1);\n"+
         "void IntegerCaller(){Run(1);} void FloatCaller(){Run(1.f);}\n");
-    const alternate = join(folder,"Alternate.cpp");
-    writeFileSync(alternate, "void Run(int){Other();}\n");
-    execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Other",alternate]);
+    const alternateRoot = mkdtempSync(join(folder,"other-"));
+    const alternate = join(alternateRoot,"Alternate.cpp");
+    writeFileSync(alternate, "void First(){} void Other(){}\nvoid Run(int){First();Other();}\n"+
+        "void IntegerCaller(){Run(1);} void Added(){Run(2);}\n");
+    execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Other",alternateRoot]);
     execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Demo",source]);
     execFileSync(join(bin,"ucg.exe"), ["--db",db,"analyze","Demo",source]);
     const gui = launch(join(bin,"ucg-desktop.exe"), ["--db",db,"--no-browser"],
@@ -105,6 +107,16 @@ try {
     await evaluate('byId("fit").click();byId("levels").click();byId("tree").querySelector("li button").click()');
     await until(() => evaluate('!!byId("tree").querySelector("li ul")'));
     await evaluate('byId("levels").click();choose("compare");other.value="Other";search()');
+    const expectedDiff = JSON.parse(execFileSync(join(bin,"ucg.exe"),["--db",db,"compare","Demo","Other","Run"])).graph_diff;
+    const actualCounts = await evaluate('Object.fromEntries([...document.querySelectorAll("#graphDiff [data-group]")].map(el=>[el.dataset.group,Number(el.dataset.count)]))');
+    assert(await evaluate('byId("graphDiff").offsetHeight>0 && !byId("graphDiff").hidden'));
+    for (const direction of ["callers","callees"]) {
+        for (const group of ["added","not_found_on_right","common","candidates"]) {
+            assert.equal(actualCounts[direction+"."+group],expectedDiff[direction][group].length);
+            if (group!=="candidates") assert.equal(actualCounts[direction+"."+group],1);
+        }
+    }
+    console.log(JSON.stringify({test:12,actualCounts,cli:expectedDiff}));
     await evaluate('byId("comparison").click()');
     await until(() => evaluate('!!sides.querySelector(".difference")'));
     assert(await evaluate('sides.querySelectorAll("pre")[0].childElementCount===sides.querySelectorAll("pre")[1].childElementCount'));
@@ -184,6 +196,26 @@ try {
     assert.equal(allowed.events[1].name,"Run");
     assert.equal(denied.error,"wrongLabel");
     assert.equal((await evaluate('api("activitySettings",{label:"Demo",clear:true})')).events.length,0);
+    await evaluate('label.value="Other";workspace();choose("declarations");query.value="Run";search()');
+    const moveLink = await evaluate('found.rows[0].link');
+    assert.match(moveLink,/&identity=/);
+    await evaluate('byId("manage").click();byId("freeze").click()');
+    await until(()=>evaluate('label.value==="Other@before" && byId("refresh").disabled'));
+    await evaluate('byId("manage").click();byId("replacement").value="Baseline";byId("rename").click()');
+    await until(()=>evaluate('label.value==="Baseline" && byId("refresh").disabled'));
+    const newPath = join(alternateRoot,"Relocated.cpp");
+    renameSync(alternate,newPath);
+    const reopen = async code => {
+        writeFileSync(newPath,code);
+        execFileSync(join(bin,"ucg.exe"), ["--db",db,"index","Other",alternateRoot]);
+        await evaluate('label.value="Other";workspace();query.value='+JSON.stringify(moveLink)+';search()');
+        return evaluate('found.status.reference.resolution');
+    };
+    assert.equal(await reopen("\nvoid Run(int){}"),"moved");
+    assert.equal(await evaluate('selected'),0);
+    assert.equal(await reopen("void Run(int){} void Run(float){}"),"candidates");
+    assert.equal(await evaluate('selected == null && byId("list").children.length===2'),true);
+    assert.equal(await reopen("void Changed(){}"),"not_found");
     await evaluate('byId("exit").click()');
     await testEmbed({bin,db,source,launch,command,evaluate,until});
     console.log("Browser regression checks passed");

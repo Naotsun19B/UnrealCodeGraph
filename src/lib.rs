@@ -2,7 +2,9 @@
 
 pub mod activity;
 pub mod blueprint;
+pub mod difference;
 pub mod graph;
+mod identity;
 pub mod index;
 pub mod links;
 pub mod project;

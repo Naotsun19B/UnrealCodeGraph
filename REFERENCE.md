@@ -60,6 +60,34 @@ select a specific configuration fingerprint. Each `#ID` is local to its report. 
 `path`, pass the exact `source` and `configuration` values returned by `analyze`, preserving
 the original path casing and spelling even on Windows.
 
+## Freeze and compare indexes
+
+Available in development builds after v0.2.0. In **Manage**, freeze the baseline before
+editing. Refresh the original label and use **Compare** with the frozen label on the left.
+Search for the qualified symbol and expand counts to review individual neighbors.
+
+```powershell
+& $ucg --db $db freeze game game@before
+# After editing the source
+& $ucg --db $db rebuild game
+& $ucg --db $db compare game@before game Run
+```
+
+A snapshot copies index rows in the same database. Changed source files cannot supply old
+excerpts. Budget space for the linked engine too, copied as `game@before@engine`. Remove
+the project snapshot before its engine snapshot. Refresh, watch and analysis reject frozen
+labels. Avoid writes with older binaries that do not recognize snapshots.
+
+The `graph_diff` field is also available via CLI `graph-diff` and the read-only MCP tool
+`graph_diff` with `left`, `right`, `name` in the full tool set. Groups for `symbol`, `callers`,
+`callees` and `related` separate additions, names not found on the right, common entries
+and same-name candidates. Counts cover distinct direct neighbors across the overload set.
+Spelling alone cannot establish runtime dispatch or API removal.
+
+Each side shows the analysis mode available for the symbol and whether syntax fallback or
+sampling limits apply. Declaration and incoming site lookups sample up to 256 results each.
+Check `truncated`, `mode_mismatch` and `path_changed` before drawing conclusions.
+
 ## Inspect a Blueprint
 
 Run `ucg blueprint "Content/MyActor.uasset"` on a trusted, uncooked, standalone editor package
@@ -226,7 +254,12 @@ each session.
 Request citations only when needed with `{"items":[{"label":"game","name":"Run","link":true}]}`.
 Pass a returned match's `link` back as `name` with the same explicit label. Omit `calls`
 and `against` on input links. The zero-based `linked_match` identifies the verified row.
-Missing, stale or ambiguous positions return `missing_reference` with `fallback=true`.
+Development builds add a path-independent `identity` to function and type pins.
+After checking the position (`resolution=exact`), a miss triggers matching by qualified
+name and signature fingerprints. Clang USR and canonical type take priority when both
+sides supply them. A unique match returns `moved`. Review `candidates` manually.
+A miss returns `not_found` with `status=missing_reference` and `fallback=true`.
+Older pins and call sites still require an exact position.
 The result still carries the original uncertainty of the analysis.
 
 - `ucg://v1/symbol?label=game&name=Run&mode=declarations` searches the current index.

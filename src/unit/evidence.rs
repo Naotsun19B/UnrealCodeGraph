@@ -78,10 +78,11 @@ fn unique(connection: &Connection, label: &str, path: &str) -> Result<Option<Val
         return Ok(None);
     }
     let report: Value = serde_json::from_str(&encoded)?;
-    Ok(
-        (report["status"] == "complete" && report["source"] == path && super::is_current(&report))
-            .then_some(report),
-    )
+    Ok((report["status"] == "complete"
+        && report["source"] == path
+        && (super::is_current(&report)
+            || crate::index::maintenance::is_frozen(connection, label)?))
+    .then_some(report))
 }
 
 /// Recognize the preprocessor subset emitted by the UBT response translator.
@@ -131,6 +132,7 @@ fn flags(report: &Value) -> Option<Vec<String>> {
 pub fn expand(connection: &Connection, fact: &Value, source: &str, line: u32) -> Result<Value> {
     let path = fact["path"].as_str().context("path")?;
     let report = unique(connection, fact["origin"].as_str().context("origin")?, path)?;
+    let report = report.filter(super::is_current);
     let options = report.as_ref().and_then(flags);
     let wrapper = options
         .as_ref()
@@ -223,10 +225,16 @@ fn target(report: &Value, fact: &Value) -> Option<Value> {
 pub fn annotate(connection: &Connection, facts: &mut [Value]) -> Result<()> {
     let mut reports = HashMap::new();
     for fact in facts {
-        if fact["kind"] != "call" {
+        let is_function = fact["kind"] == "function";
+        if !is_function && fact["kind"] != "call" {
             continue;
         }
-        if fact["stale"] == true || fact["local_recovery"] == true {
+        let is_stale = fact["stale"] == true
+            && !crate::index::maintenance::is_frozen(
+                connection,
+                fact["origin"].as_str().context("origin")?,
+            )?;
+        if !is_function && (is_stale || fact["local_recovery"] == true) {
             fact["resolution"] = json!("unresolved");
             continue;
         }
@@ -236,6 +244,44 @@ pub fn annotate(connection: &Connection, facts: &mut [Value]) -> Result<()> {
         );
         if !reports.contains_key(&key) {
             reports.insert(key.clone(), unique(connection, &key.0, &key.1)?);
+        }
+        if is_function {
+            if let Some(report) = &reports[&key] {
+                let mut declarations = report["declarations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|symbol| {
+                        symbol["name"] == fact["name"]
+                            && symbol["usr"]
+                                .as_str()
+                                .is_some_and(|usr| !usr.is_empty() && usr.starts_with("c:@"))
+                            && symbol["canonical"].is_string()
+                            && ["location", "definition"].iter().any(|field| {
+                                let site = &symbol[*field];
+                                site["path"]
+                                    .as_str()
+                                    .is_some_and(|path| path.replace('\\', "/") == key.1)
+                                    && site["start"].as_u64().is_some_and(|offset| {
+                                        offset >= fact["start"].as_u64().unwrap_or_default()
+                                            && offset <= fact["end"].as_u64().unwrap_or_default()
+                                    })
+                            })
+                    });
+                if let Some(symbol) = declarations.next()
+                    && declarations.next().is_none()
+                {
+                    fact["semantic_key"] = json!(
+                        blake3::hash(
+                            json!([symbol["usr"], symbol["canonical"]])
+                                .to_string()
+                                .as_bytes()
+                        )
+                        .to_string()
+                    );
+                }
+            }
+            continue;
         }
         if let Some(symbol) = reports[&key]
             .as_ref()

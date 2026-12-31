@@ -188,9 +188,12 @@ function workspace() {
     const root = roots.find(item => item.label === label.value);
     byId("stats").textContent = root ? t("stats",{files:root.files.toLocaleString(locale),units:root.units.toLocaleString(locale)}) : t("empty");
     byId("stats").title = root?.root || "";
-    byId("manage").disabled = byId("refresh").disabled = !root;
+    byId("manage").disabled = !root;
+    byId("refresh").disabled = !root || root.frozen;
+    if (root?.frozen) byId("stats").textContent += " · "+t("frozen");
     if (byId("recentDb").options.length) byId("recentDb").options[0].textContent = t("recentDb");
     other.replaceChildren(...roots.filter(item => item !== root).map(item => new Option(item.label)));
+    if (root) other.add(new Option(root.label));
     byId("intro").textContent = root ? t("start") : t("intro");
     byId("tip").textContent = root ? t("tip") : t("guide");
     byId("samples").replaceChildren(...(root ? ["BeginPlay","Tick","SButton::FArguments::Text"].map(name =>
@@ -281,10 +284,11 @@ byId("copyLink").hidden = embedded;
 function readLink(text) {
     const url = new URL(text), p = url.searchParams;
     const kind = url.pathname;
-    const fields = kind==="/symbol" ? ["label","name","mode","hash","line","column"] : ["label","id","batch"];
+    const fields = kind==="/symbol" ? ["label","name","mode","hash","line","column","identity"] : ["label","id","batch"];
     if (!text.startsWith("ucg://v1/"+kind.slice(1)+"?") || text.includes("#") || p.get("label")!==label.value ||
         [...p.keys()].some(k=>!fields.includes(k) || p.getAll(k).length!==1)) throw Error("badLink");
     const data = Object.fromEntries(p);
+    if (kind==="/symbol" && data.mode!=="related" && data.hash) data.raw=text;
     if (kind==="/activity" && /^[1-9]\d*$/.test(data.id) && /^\d+-\d+-\d+$/.test(data.batch)) return data;
     if (kind!=="/symbol" || !data.name?.trim() || /[\x00-\x1f\/\\]/.test(data.name) ||
         !["declarations","calls","related"].includes(data.mode)) throw Error("badLink");
@@ -323,7 +327,7 @@ async function search(preferred = null) {
     searching = true;
     byId("results").hidden = true;
     byId("status").textContent = t("searching");
-    const data = await api("search", {name:query.value.trim(),label:label.value,mode,other:other.value})
+    const data = await api("search", {name:query.value.trim(),label:label.value,mode,other:other.value,link:preferred?.raw})
         .catch(reason => {
             if (current !== requestId) return;
             resetView();
@@ -334,6 +338,7 @@ async function search(preferred = null) {
     found = data;
     found.lookup = {name:query.value.trim(),mode};
     linkEvidence(data);
+    renderGraphDiff(data.status.graph_diff);
     rememberView();
     partners.clear();
     lookups.clear();
@@ -354,7 +359,18 @@ async function search(preferred = null) {
     }));
     describeMatches(data);
     byId("map").hidden = !data.graph;
-    if (preferred?.hash) {
+    const reference = data.status.reference;
+    if (reference) {
+        if (reference.linked_match == null) {
+            byId("map").hidden = true;
+            await preview(undefined);
+            error(Error(reference.resolution === "candidates" ? "chooseCandidate" : "linkNotFound"));
+            transport.reject?.("missingReference");
+            return;
+        }
+        await selectMatch(reference.linked_match);
+        if (reference.resolution === "moved") byId("status").prepend(t("linkMoved")+" · ");
+    } else if (preferred?.hash) {
         const matches = data.rows.map((row,id) => ({row,id})).filter(({row}) =>
             (!preferred.path || (row.origin===preferred.origin && row.name===preferred.name &&
                 row.kind===preferred.kind && row.path.endsWith("/"+preferred.path))) &&
@@ -556,7 +572,7 @@ async function preview(id, context = 12) {
     byId("open").disabled = byId("copyCode").disabled = byId("pair").disabled = false;
     byId("more").disabled = context >= 600;
     if (!embedded && mode!=="compare" && row.hash && !row.stale && row.column && row.line) {
-        const link = graphLink("symbol",{...found.lookup,hash:row.hash,line:row.line,column:row.column});
+        const link = row.link || graphLink("symbol",{...found.lookup,hash:row.hash,line:row.line,column:row.column});
         byId("copyLink").disabled = false;
         byId("copyLink").onclick = event=>copyGraphLink(event.currentTarget,link);
     }

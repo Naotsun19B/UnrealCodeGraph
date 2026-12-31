@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use crate::identity::{self, Relation};
 
 /// Versioned symbol scheme.
 const PREFIX: &str = "ucg://v1/symbol?";
@@ -21,6 +23,9 @@ pub struct Reference {
 
     /// File content and one-based coordinates.
     pub pin: Option<(String, u64, u64)>,
+
+    /// Optional fingerprint bound to the original coordinates.
+    identity: Option<String>,
 }
 
 /// Decode the UTF-8 form syntax emitted by browser search parameters.
@@ -104,11 +109,19 @@ pub fn parse(label: &str, link: &str) -> Result<Reference> {
     } else {
         None
     };
+    let identity = if let Some(token) = fields.remove("identity") {
+        ensure!(pin.is_some() && !is_call_search, "invalid identity");
+        let (key, checksum) = token.rsplit_once('.').context("identity")?;
+        (binding(&pin, key) == checksum).then(|| key.to_owned())
+    } else {
+        None
+    };
     ensure!(fields.is_empty(), "unknown field");
     Ok(Reference {
         name,
         is_call_search,
         pin,
+        identity,
     })
 }
 
@@ -122,12 +135,64 @@ pub fn format(label: &str, name: &str, is_call_search: bool, fact: &Value) -> Op
     } else {
         "declarations"
     };
-    Some(format!(
+    let mut link = format!(
         "{PREFIX}label={}&name={}&mode={mode}&hash={}&line={}&column={}",
         encode(label),
         encode(name),
         fact["hash"].as_str()?,
         fact["line"].as_u64()?,
         fact["column"].as_u64()?
-    ))
+    );
+    if !is_call_search && matches!(fact["kind"].as_str(), Some("function" | "type")) {
+        let key = identity::key(fact);
+        let pin = Some((
+            fact["hash"].as_str()?.to_owned(),
+            fact["line"].as_u64()?,
+            fact["column"].as_u64()?,
+        ));
+        link.push_str(&format!("&identity={key}.{}", binding(&pin, &key)));
+    }
+    (link.len() <= MAX_LENGTH).then_some(link)
+}
+
+/// Detect inconsistent edits to a pin. This checksum is not authentication.
+fn binding(pin: &Option<(String, u64, u64)>, key: &str) -> String {
+    blake3::hash(json!([pin, key]).to_string().as_bytes()).to_string()
+}
+
+/// Resolve against the same ordered result set the user sees.
+pub fn resolve(reference: &Reference, facts: &[Value], is_truncated: bool) -> Value {
+    let Some((hash, line, column)) = &reference.pin else {
+        return Value::Null;
+    };
+    let mut positions = facts.iter().enumerate().filter(|(_, fact)| {
+        fact["hash"] == hash.as_str()
+            && fact["line"] == *line
+            && fact["column"] == *column
+            && fact["stale"] == false
+    });
+    if let Some((index, _)) = positions.next()
+        && positions.next().is_none()
+    {
+        return json!({"resolution":"exact","linked_match":index});
+    }
+
+    if let Some(key) = &reference.identity {
+        let candidates: Vec<_> = facts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, fact)| {
+                let relation = identity::relation(key, &identity::key(fact));
+                (relation != Relation::Missing && fact["stale"] == false)
+                    .then_some((index, relation))
+            })
+            .collect();
+        if !is_truncated && let [(index, Relation::Confirmed)] = candidates.as_slice() {
+            return json!({"resolution":"moved","linked_match":index});
+        }
+        if !candidates.is_empty() || is_truncated {
+            return json!({"resolution":"candidates","fallback":true});
+        }
+    }
+    json!({"resolution":"not_found","status":"missing_reference","fallback":true,"matches":[]})
 }

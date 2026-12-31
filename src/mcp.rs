@@ -164,6 +164,7 @@ fn dispatch(database: &Path, request: &Value, inspect_only: bool, brief: bool) -
             tool("trace","Trace across analyzed sources",&["label","from","to"]),
             tool("query","Find indexed C++ evidence by label and qualified name",&["label","name"]),
             tool("compare","Compare two labels for one qualified method",&["left","right","name"]),
+            tool("graph_diff","Compare callers, callees and inheritance across labels",&["left","right","name"]),
             tool("unit","Read an analyzed source using its configuration fingerprint",&["label","source","configuration"]),
             tool("path","Static reachability between qualified names or #IDs in one translation unit",
                 &["label","source","configuration","from","to"])

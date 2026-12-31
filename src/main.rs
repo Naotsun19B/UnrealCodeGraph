@@ -89,6 +89,15 @@ enum Command {
     /// Report stored roots, shared indexes and disk usage.
     List,
 
+    /// Copy a label into an immutable snapshot.
+    Freeze {
+        /// Existing label.
+        label: String,
+
+        /// New label.
+        destination: String,
+    },
+
     /// Check source freshness, analysis coverage and local environment.
     Doctor {
         /// Stored source root.
@@ -283,6 +292,18 @@ enum Request {
         name: String,
     },
 
+    /// Compare indexed graph neighborhoods.
+    GraphDiff {
+        /// Baseline label.
+        left: String,
+
+        /// Current label.
+        right: String,
+
+        /// Qualified symbol spelling.
+        name: String,
+    },
+
     /// Compare two indexed versions, retaining both sets of evidence.
     Compare {
         /// Earlier index label.
@@ -365,6 +386,9 @@ fn execute(database: &Path, query: &Request, brief: bool) -> Result<Value> {
             return ucg::graph::path(&report, from, to);
         }
         Request::Query { label, name } => index::lookup(&snapshot, label, name)?,
+        Request::GraphDiff { left, right, name } => {
+            ucg::difference::compare(&snapshot, left, right, name)?
+        }
         Request::Compare { left, right, name } => index::compare(&snapshot, left, right, name)?,
         Request::Unit {
             label,
@@ -378,6 +402,7 @@ fn execute(database: &Path, query: &Request, brief: bool) -> Result<Value> {
             return Ok(result);
         }
         Request::Query { .. } => needs_source(&result),
+        Request::GraphDiff { .. } => return Ok(result),
         Request::Compare { .. } => {
             result["changes"].is_null()
                 || needs_source(&result["before"])
@@ -444,6 +469,9 @@ fn main() -> Result<()> {
         )
     };
     let result = match options.command {
+        Command::Freeze { label, destination } => {
+            maintenance::freeze(database, &label, &destination)?
+        }
         Command::List => maintenance::list(database)?,
         Command::Blueprint { asset } => ucg::blueprint::inspect(&asset)?,
         Command::CheckReflection {

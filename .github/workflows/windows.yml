@@ -75,6 +75,8 @@ jobs:
       - name: Exercise the packaged browser UI
         run: |
           Expand-Archive -LiteralPath (Get-ChildItem dist/*.zip).FullName -DestinationPath "$env:RUNNER_TEMP/ucg"
+          node tests/persistence.mjs "$env:RUNNER_TEMP/ucg/bin/ucg.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node tests/browser.mjs "$env:RUNNER_TEMP/ucg/bin"
       - name: Verify release tag
         if: startsWith(github.ref, 'refs/tags/')
