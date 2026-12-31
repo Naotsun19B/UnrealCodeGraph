@@ -93,6 +93,7 @@ fn classify(before: &Groups, after: &Groups) -> Value {
                 paired.insert(position);
                 let mut pair = describe(other);
                 pair["before_path"] = fact["path"].clone();
+                pair["before_line"] = fact["line"].clone();
                 pair["path_changed"] = json!(fact["path"] != other["path"]);
                 common.push(pair);
             } else if right.is_empty() && left.len() == 1 && matches(fact, fact) {

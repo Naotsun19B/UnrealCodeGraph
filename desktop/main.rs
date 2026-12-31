@@ -71,6 +71,7 @@ fn page(language: &str, theme: &str, is_embedded: bool) -> String {
         .replace("/*TRANSPORT*/", include_str!("transport.js"))
         .replace("/*EXPLORER*/", include_str!("explorer.js"))
         .replace("/*EVIDENCE*/", include_str!("evidence.js"))
+        .replace("/*DIFFERENCE*/", include_str!("difference.js"))
         .replace("/*ACTIVITY*/", include_str!("activity.js"))
 }
 
@@ -252,6 +253,7 @@ mod tests {
             include_str!("transport.js"),
             include_str!("explorer.js"),
             include_str!("evidence.js"),
+            include_str!("difference.js"),
         ] {
             for key in keys.captures_iter(source) {
                 assert!(catalog.get(&key[1]).is_some(), "missing {}", &key[1]);

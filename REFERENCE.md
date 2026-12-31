@@ -64,7 +64,7 @@ the original path casing and spelling even on Windows.
 
 Available in development builds after v0.2.0. In **Manage**, freeze the baseline before
 editing. Refresh the original label and use **Compare** with the frozen label on the left.
-Search for the qualified symbol and expand counts to review individual neighbors.
+Search for the qualified symbol to see both call graphs side by side.
 
 ```powershell
 & $ucg --db $db freeze game game@before
@@ -89,6 +89,13 @@ provides stronger evidence for that caller.
 Each side shows the analysis mode available for the symbol and whether syntax fallback or
 sampling limits apply. Declaration and incoming site lookups sample up to 256 results each.
 Check `truncated`, `mode_mismatch` and `path_changed` before drawing conclusions.
+
+The two graphs share one row order. A dashed gap marks a neighbor that has no counterpart
+in that row. `+` is an addition, `−` a name not found on the right, and `?` a same-name
+candidate; candidates placed in the same row are not a confirmed pair. For types, bases are
+on the left and derived types on the right. Select a neighbor to compare that symbol, or
+clear **Show common neighbors** to focus on changes. Each column draws up to 60 rows.
+**Change list** below the graphs keeps every entry with its counts.
 
 ## Inspect a Blueprint
 

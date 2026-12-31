@@ -43,6 +43,7 @@ function paintLanguage() {
         }
         describeMatches(found);
         linkEvidence(found);
+        renderGraphDiff(found.status.graph_diff);
         explain(found.rows[selected]);
         if (!byId("tree").hidden && found.graph && !found.graph.related) levels(true);
         if (found.graph) graph(found.graph, graphPage);
@@ -733,6 +734,7 @@ document.onkeydown = event => {
 };
 /*EXPLORER*/
 /*EVIDENCE*/
+/*DIFFERENCE*/
 /*ACTIVITY*/
 paintLanguage();
 transport.start();

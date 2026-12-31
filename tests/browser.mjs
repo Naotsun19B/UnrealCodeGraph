@@ -117,6 +117,24 @@ try {
         }
     }
     console.log(JSON.stringify({test:12,actualCounts,cli:expectedDiff}));
+    const diffColumn = (side,column) => evaluate('Array.from(document.querySelectorAll("#graphDiff .diffSide")['+side+
+        '].querySelectorAll("[data-column='+column+'] > *"),node=>node.dataset.name ? node.dataset.state+":"+node.dataset.name : "gap")');
+    assert.deepEqual(await diffColumn(0,"incoming"),["not_found_on_right:FloatCaller","gap","common:IntegerCaller"]);
+    assert.deepEqual(await diffColumn(1,"incoming"),["gap","added:Added","common:IntegerCaller"]);
+    assert.deepEqual(await diffColumn(0,"outgoing"),["not_found_on_right:Second","gap","common:First"]);
+    assert.deepEqual(await diffColumn(1,"outgoing"),["gap","added:Other","common:First"]);
+    assert(await evaluate('(()=>{const [left,right]=[...document.querySelectorAll(".diffSide")].map(side=>'+
+        '[...side.querySelectorAll(".diffColumn > *")].map(node=>node.getBoundingClientRect().top-side.querySelector(".diffCanvas").getBoundingClientRect().top));'+
+        'return left.length===right.length && left.every((top,index)=>Math.abs(top-right[index])<1);})()'),"Rows must align");
+    assert.equal(await evaluate('document.querySelectorAll(".diffSide")[0].querySelectorAll("svg path").length'),4);
+    await evaluate('document.querySelectorAll(".diffSide")[1].querySelector("[data-column=focus] .diffNode").click()');
+    assert(await evaluate('selected>=found.status.boundary && document.querySelectorAll(".diffNode.active").length===1'));
+    await evaluate('byId("diffCommonToggle").click()');
+    assert.deepEqual(await diffColumn(0,"incoming"),["not_found_on_right:FloatCaller","gap"]);
+    await evaluate('byId("diffCommonToggle").click();document.querySelector(".diffNode[data-name=Added]").click()');
+    await until(() => evaluate('found?.status.graph_diff?.name==="Added"'));
+    assert.deepEqual(await diffColumn(0,"focus"),["gap"]);
+    await evaluate('query.value="Run";search()');
     await evaluate('byId("comparison").click()');
     await until(() => evaluate('!!sides.querySelector(".difference")'));
     assert(await evaluate('sides.querySelectorAll("pre")[0].childElementCount===sides.querySelectorAll("pre")[1].childElementCount'));

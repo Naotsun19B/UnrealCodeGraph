@@ -18,40 +18,6 @@ function refineIncoming(data, row) {
         (!owner || !node.owner || node.owner===owner || owner.replace(/^[UAI]/,"")===node.owner ||
          node.node_class==="K2Node_CallParentFunction" || node.node_class==="K2Node_Message"));
 }
-// Use the same groups as the CLI. Names and paths are untrusted index data.
-function renderGraphDiff(diff) {
-    const panel = byId("graphDiff");
-    panel.hidden = !diff;
-    panel.replaceChildren();
-    if (!diff) return;
-    const states = {not_found_on_right:"diffMissing",not_found_on_left:"diffLeft",
-        not_found:"diffNeither",common:"diffCommon",candidates:"diffCandidates"};
-    panel.append(el("h2", t("diffHeading")+" · "+diff.name+" · "+t(states[diff.symbol.status])+
-        (diff.symbol.path_changed ? " · "+t("diffPath") : "")));
-    const modes = [diff.left,diff.right].map(side=>side.label+" · "+
-        (side.mode==="clang"?"Clang":side.mode)+" · "+t("diffFallback")+" "+
-        t(side.fallback?"diffYes":"diffNo")+(side.truncated?t("limited"):""));
-    panel.append(el("small",modes.join(" → ")));
-    if (diff.mode_mismatch) panel.append(el("strong"," ⚠ "+t("diffMode")));
-    const groups = {added:"diffAdded",not_found_on_right:"diffMissing",common:"diffCommon",candidates:"diffCandidates"};
-    for (const [key,title] of Object.entries({symbol:"diffSymbols",callers:"diffCallers",callees:"diffCallees",related:"diffRelated"})) {
-        const row = el("div");
-        row.append(el("strong",t(title)));
-        for (const [group,caption] of Object.entries(groups)) {
-            const items = diff[key][group], cell = el(items.length?"details":"span");
-            cell.dataset.group = key+"."+group;
-            cell.dataset.count = items.length;
-            cell.append(el(items.length?"summary":"small",t(caption)+" · "+items.length));
-            for (const item of items) {
-                const name = (item.side ? diff[item.side].label+" · " : "")+item.name+(item.parameters||"")+" "+(item.qualifiers||"");
-                cell.append(el("div",name));
-                if (item.path_changed) cell.append(el("small",t("diffPath")+" · "+item.before_path+" → "+item.path));
-            }
-            row.append(cell);
-        }
-        panel.append(row);
-    }
-}
 function linkEvidence(data) {
     byId("comparison").hidden = mode !== "compare";
     const heading = byId("map").querySelector("h2");

@@ -127,7 +127,7 @@ default, and are stored per Windows profile, database, indexed root, and label.
   `name` to MCP `inspect` to verify the exact row (zero-based `linked_match`).
 - **Development builds after v0.2.0** can follow moved functions and types. Freeze an index
   under **Manage** before refactoring, refresh the live label, then use **Compare** to review
-  callers, callees and inheritance. See [snapshot and matching limits](REFERENCE.md#freeze-and-compare-indexes).
+  callers, callees and inheritance in side-by-side graphs. See [snapshot and matching limits](REFERENCE.md#freeze-and-compare-indexes).
 - **Not an OS URL handler:** `ucg://` links are resolved only inside UnrealCodeGraph or an
   integrating host app. UnrealCodeGraph does not register a Windows protocol handler, so
   opening a raw `ucg://` link from another app will not launch it.
