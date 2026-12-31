@@ -82,7 +82,9 @@ The `graph_diff` field is also available via CLI `graph-diff` and the read-only 
 `graph_diff` with `left`, `right`, `name` in the full tool set. Groups for `symbol`, `callers`,
 `callees` and `related` separate additions, names not found on the right, common entries
 and same-name candidates. Counts cover distinct direct neighbors across the overload set.
-Spelling alone cannot establish runtime dispatch or API removal.
+Spelling alone cannot establish runtime dispatch or API removal. In particular, a member
+call with an unknown receiver type stays in the candidate group unless another site
+provides stronger evidence for that caller.
 
 Each side shows the analysis mode available for the symbol and whether syntax fallback or
 sampling limits apply. Declaration and incoming site lookups sample up to 256 results each.
@@ -255,6 +257,8 @@ Request citations only when needed with `{"items":[{"label":"game","name":"Run",
 Pass a returned match's `link` back as `name` with the same explicit label. Omit `calls`
 and `against` on input links. The zero-based `linked_match` identifies the verified row.
 Development builds add a path-independent `identity` to function and type pins.
+New function pins distinguish a declaration from its definition. After a move, a link
+to a body cannot silently switch to its header declaration or vice versa.
 After checking the position (`resolution=exact`), a miss triggers matching by qualified
 name and signature fingerprints. Clang USR and canonical type take priority when both
 sides supply them. A unique match returns `moved`. Review `candidates` manually.

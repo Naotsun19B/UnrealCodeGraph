@@ -59,6 +59,8 @@ $db = "$env:USERPROFILE\.unrealcodegraph\workspace.db"
 - `symbol`、`callers`、`callees`、`related` は追加、右側で見つからない、共通、同名候補に分かれます。呼び出し回数ではなく直接の相手を数え、同名のオーバーロードの関係はまとめて表示します。名前の一致だけでは実行時の呼び出しを証明できません。
 - 各側の `mode` は対象宣言に利用できた解析、`fallback` は構文情報への依存や取得範囲の制約を示します。宣言・呼び出し元の照会は各256件までです。`truncated`、`mode_mismatch`、`path_changed` に注意してください。検索範囲内に見つからなくても API の削除とは断定できません。
 
+メンバー呼び出しの受け手の型が不明な場合は、同じ呼び出し元にほかの裏付けがない限り、同名候補に残します。
+
 ## Blueprint を調べる
 
 `ucg blueprint "Content/MyActor.uasset"` は、信頼できるクック前の単体エディターアセットを読み取ります。エディターの起動、プロジェクトのビルド、テキスト書き出しは不要です。対象はリトルエンディアン・256 MiB 以下で、パッケージ内の UE4 バージョンが 522、または UE5 バージョンが 1004 もしくは 1012〜1018 のファイルです。
@@ -153,6 +155,8 @@ $config.antigravity | ConvertTo-Json -Depth 8
 引用が必要なときは `inspect` に `{"items":[{"label":"game","name":"Run","link":true}]}` を渡します。
 各候補の `link` を同じラベルの `name` に入れて再照会できます。リンク入力時は `calls` と `against` を省略します。
 開発版の関数・型リンクは位置に加え、パスに依存しない `identity` を持ちます。まず位置が一致すれば `resolution=exact` です。外れた場合は修飾名と構文上のシグネチャの指紋を使い、両側で取得できれば Clang の USR と canonical 型を優先します。一意に一致すれば `moved` となり、0始まりの `linked_match` が該当行を示します。同名候補は `candidates` として選択を保留し、見つからない場合は `not_found` と `status=missing_reference` を返します。旧形式や呼び出し箇所のリンクは位置照合のみです。
+
+新しい関数リンクは宣言と定義を区別します。位置が変わったときに、実装へのリンクがヘッダーの宣言に切り替わることや、その逆を防ぎます。
 
 - `ucg://v1/symbol?label=game&name=Run&mode=declarations` は現在の索引を検索します。
   モードは `declarations`、`calls`、GUI 専用の `related` です。位置固定時はファイルの BLAKE3

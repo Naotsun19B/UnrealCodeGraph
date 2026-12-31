@@ -274,6 +274,52 @@ fn inheritance(
     Ok(())
 }
 
+/// A resolved caller identity alone says nothing about the object receiving its call.
+fn incoming_relation(call: &Value, caller: &str, spelling: &str) -> Relation {
+    if call["resolution"] == "static" {
+        return if call["clang"]["name"] == spelling {
+            Relation::Confirmed
+        } else {
+            Relation::Missing
+        };
+    }
+    let target = call["name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_start_matches("::");
+    let caller_scope = caller.rsplit_once("::").map(|(scope, _)| scope);
+    let owner = spelling.rsplit_once("::").map(|(scope, _)| scope);
+    if let Some((object, _)) = target.rsplit_once("->").or_else(|| target.rsplit_once('.')) {
+        let receiver = if object == "this" {
+            caller_scope
+        } else {
+            call["receiver_type"].as_str()
+        };
+        let Some(receiver) = receiver else {
+            return Relation::Candidate;
+        };
+        let Some(owner) = owner else {
+            return Relation::Missing;
+        };
+        return if owner == receiver || owner.ends_with(&format!("::{receiver}")) {
+            Relation::Confirmed
+        } else {
+            Relation::Missing
+        };
+    }
+    if target.contains("::") {
+        return if target == spelling || spelling.ends_with(&format!("::{target}")) {
+            Relation::Confirmed
+        } else {
+            Relation::Missing
+        };
+    }
+    if owner.is_some() && owner != caller_scope {
+        return Relation::Candidate;
+    }
+    Relation::Confirmed
+}
+
 /// A syntax-only edge is evidence of a spelling, not proof of a runtime target.
 fn collect(connection: &Connection, label: &str, name: &str) -> Result<Neighborhood> {
     let mut side = Neighborhood::default();
@@ -281,6 +327,7 @@ fn collect(connection: &Connection, label: &str, name: &str) -> Result<Neighborh
     let facts = declarations(connection, label, name, &mut has_limit)?;
     let has_clang = facts.iter().any(|fact| fact["semantic_key"].is_string());
     let mut incoming = BTreeSet::new();
+    let mut uncertain = BTreeSet::new();
     let mut targets = BTreeSet::new();
     let mut searched = BTreeSet::new();
     for fact in facts {
@@ -301,29 +348,17 @@ fn collect(connection: &Connection, label: &str, name: &str) -> Result<Neighborh
             )?;
             has_limit |= lookup["status"] == "truncated";
             for call in lookup["matches"].as_array().into_iter().flatten() {
-                if call["resolution"] == "static" && call["clang"]["name"] != spelling {
+                let Some(caller) = call["caller"].as_str().filter(|value| !value.is_empty()) else {
                     continue;
-                }
-                if call["resolution"] != "static"
-                    && let Some(target) = call["name"].as_str()
-                {
-                    let target = target.trim_start_matches("::");
-                    if target.contains("::")
-                        && target != spelling
-                        && !spelling.ends_with(&format!("::{target}"))
-                    {
-                        continue;
+                };
+                match incoming_relation(call, caller, spelling) {
+                    Relation::Confirmed => {
+                        incoming.insert(caller.to_owned());
                     }
-                    if let Some(receiver) = call["receiver_type"].as_str()
-                        && let Some((owner, _)) = spelling.rsplit_once("::")
-                        && owner != receiver
-                        && !owner.ends_with(&format!("::{receiver}"))
-                    {
-                        continue;
+                    Relation::Candidate => {
+                        uncertain.insert(caller.to_owned());
                     }
-                }
-                if let Some(caller) = call["caller"].as_str().filter(|value| !value.is_empty()) {
-                    incoming.insert(caller.to_owned());
+                    Relation::Missing => {}
                 }
             }
         }
@@ -333,6 +368,12 @@ fn collect(connection: &Connection, label: &str, name: &str) -> Result<Neighborh
             .push(fact);
     }
     side.callers = endpoints(connection, label, &incoming, &mut has_limit)?;
+    // Omit the signature so classification cannot promote a spelling-only edge.
+    for caller in uncertain.difference(&incoming) {
+        side.callers
+            .entry(caller.clone())
+            .or_insert_with(|| vec![json!({"name":caller})]);
+    }
     side.callees = endpoints(connection, label, &targets, &mut has_limit)?;
     let has_fallback = has_limit
         || !has_clang

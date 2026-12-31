@@ -108,6 +108,33 @@ try {
     assert(labels.find(row=>row.label==="snapshot").frozen);
     assert(labels.find(row=>row.label===frozen.engine).frozen);
     results.additional={related,frozen,semanticLink};
+
+    // A declaration and its body are distinct destinations, even with identical signatures.
+    const header=join(root,"Handler.h");
+    const declarations="struct Handler { void Execute(); void Local(); };";
+    const implementation="void Handler::Execute(){}\nvoid Handler::Local(){this->Execute();}\n"+
+        "void Direct(){Handler::Execute();}\nvoid Typed(){Handler item; item.Execute();}\n"+
+        "void Other(){OnComplete.Execute();}\nvoid Pointer(){Pending->Execute();}\n";
+    writeFileSync(header,declarations);
+    writeFileSync(moved,implementation);
+    refresh();
+    const symbol="Handler::Execute";
+    const pins=inspect(symbol).matches;
+    assert.equal(pins.length,2);
+    run("freeze","game","handlers");
+    writeFileSync(header,"\n"+declarations);
+    writeFileSync(moved,"\n"+implementation);
+    refresh();
+    const edges=run("graph-diff","handlers","game",symbol).callers;
+    assert.deepEqual(edges.common.map(row=>row.name),["Direct","Handler::Local","Typed"]);
+    for(const caller of ["Other","Pointer"]) {
+        assert(edges.candidates.some(row=>row.name===caller));
+    }
+    for(const pin of pins){
+        const opened=inspect(pin.link);
+        assert.equal(opened.resolution,"moved");
+        assert.equal(opened.matches[opened.linked_match].definition,pin.definition);
+    }
     console.log(JSON.stringify(results,null,2));
 } finally {
     rmSync(root,{recursive:true,force:true,maxRetries:5});

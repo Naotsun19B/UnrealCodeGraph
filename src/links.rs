@@ -144,7 +144,10 @@ pub fn format(label: &str, name: &str, is_call_search: bool, fact: &Value) -> Op
         fact["column"].as_u64()?
     );
     if !is_call_search && matches!(fact["kind"].as_str(), Some("function" | "type")) {
-        let key = identity::key(fact);
+        let mut key = identity::key(fact);
+        if let Some(is_definition) = fact["definition"].as_bool() {
+            key.push_str(if is_definition { ".def" } else { ".decl" });
+        }
         let pin = Some((
             fact["hash"].as_str()?.to_owned(),
             fact["line"].as_u64()?,
@@ -187,8 +190,28 @@ pub fn resolve(reference: &Reference, facts: &[Value], is_truncated: bool) -> Va
                     .then_some((index, relation))
             })
             .collect();
-        if !is_truncated && let [(index, Relation::Confirmed)] = candidates.as_slice() {
-            return json!({"resolution":"moved","linked_match":index});
+        // Earlier fingerprints had no destination role. Infer it only from a unique match.
+        let role = match key.split('.').nth(3) {
+            Some("def") => Some(true),
+            Some("decl") => Some(false),
+            _ => None,
+        };
+        let mut confirmed = candidates.iter().filter(|(index, relation)| {
+            *relation == Relation::Confirmed
+                && role.is_none_or(|expected| facts[*index]["definition"] == expected)
+        });
+        if !is_truncated
+            && let Some((index, _)) = confirmed.next()
+            && confirmed.next().is_none()
+        {
+            let destination = facts[*index]["definition"].as_bool();
+            // Never choose among overloads or duplicate definitions of the same role.
+            if candidates.iter().all(|(other, _)| {
+                other == index
+                    || destination.is_some_and(|value| facts[*other]["definition"] == !value)
+            }) {
+                return json!({"resolution":"moved","linked_match":index});
+            }
         }
         if !candidates.is_empty() || is_truncated {
             return json!({"resolution":"candidates","fallback":true});
