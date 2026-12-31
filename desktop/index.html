@@ -12,6 +12,8 @@
     function applyTheme() {
         themeState.theme = themeState.preference === "system"
             ? (systemDark.matches ? "dark" : "light") : themeState.preference;
+        // The dedicated window matches its title bar; embedding hosts own their frame.
+        if (themeState.host !== "embedded") window.chrome?.webview?.postMessage(themeState.theme);
     }
     applyTheme();
     systemDark.addEventListener("change", applyTheme);

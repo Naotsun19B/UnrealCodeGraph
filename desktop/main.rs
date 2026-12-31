@@ -175,7 +175,7 @@ fn launch() -> Result<()> {
     let token = native::token()?;
     let url = format!("http://{host}/#{token}");
     let window = match mode {
-        "window" => window::start(&url, session.language())?,
+        "window" => window::start(&url, session.language(), session.theme())?,
         "url" => {
             println!("{url}");
             None

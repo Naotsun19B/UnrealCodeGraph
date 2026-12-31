@@ -6,17 +6,20 @@ use std::thread;
 use anyhow::{Context, Result, ensure};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2Controller, ICoreWebView2Controller4,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller4,
 };
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Graphics::Dwm;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry;
 use windows::Win32::UI::{Controls as controls, HiDpi, WindowsAndMessaging as messages};
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::{Options, native};
 
@@ -28,6 +31,10 @@ const MODES: [&str; 3] = ["ask", "window", "browser"];
 const WINDOW: i32 = 101;
 /// Open the system browser.
 const BROWSER: i32 = 102;
+/// Dark theme name, shared by page messages and the saved preference.
+const DARK: &str = "dark";
+/// Light theme name, shared by page messages and the saved preference.
+const LIGHT: &str = "light";
 
 /// Keep the UI apartment alive until the user exits or closes the window.
 pub(super) struct Host {
@@ -171,14 +178,53 @@ pub(super) fn choose(
     Ok(Some(choice))
 }
 
+/// Resolve the saved preference before the page can report its own theme.
+fn is_dark(theme: &str) -> bool {
+    if [DARK, LIGHT].contains(&theme) {
+        return theme == DARK;
+    }
+
+    let mut uses_light = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: The value and its size are live locals, and only a DWORD is accepted.
+    let status = unsafe {
+        Registry::RegGetValueW(
+            Registry::HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            Registry::RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut uses_light).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && uses_light == 0
+}
+
+/// Match the title bar and borders to the page.
+fn paint_frame(handle: HWND, is_dark: bool) {
+    let value = BOOL::from(is_dark);
+    // SAFETY: The attribute is a BOOL that outlives this call.
+    // Older Windows versions reject the attribute and keep the default light frame.
+    let _ = unsafe {
+        Dwm::DwmSetWindowAttribute(
+            handle,
+            Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const value).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
 /// Report initialization before the server starts accepting connections.
-pub(super) fn start(url: &str, language: &str) -> Result<Option<Host>> {
+pub(super) fn start(url: &str, language: &str, theme: &str) -> Result<Option<Host>> {
     let (sender, receiver) = mpsc::channel();
     let address = url.to_owned();
+    let is_dark = is_dark(theme);
     let worker = thread::spawn(move || {
         // SAFETY: This dedicated thread owns the COM apartment and all COM objects.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let result = run(&address, sender);
+        let result = run(&address, is_dark, sender);
         // SAFETY: run has released all apartment objects.
         unsafe { CoUninitialize() };
         result
@@ -319,8 +365,30 @@ fn resize(handle: HWND, controller: &ICoreWebView2Controller) -> Result<()> {
     Ok(())
 }
 
+/// Follow theme changes reported by the page, including live OS changes.
+fn follow_theme(handle: HWND, webview: &ICoreWebView2) -> Result<()> {
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, arguments| {
+        if let Some(arguments) = arguments {
+            let mut text = PWSTR::null();
+            // SAFETY: WebView2 allocates the string, and take_pwstr frees it.
+            let theme = unsafe {
+                arguments.TryGetWebMessageAsString(&mut text)?;
+                take_pwstr(text)
+            };
+            if [DARK, LIGHT].contains(&theme.as_str()) {
+                paint_frame(handle, theme == DARK);
+            }
+        }
+        Ok(())
+    }));
+    let mut registration = 0;
+    // SAFETY: The handler runs on this thread and is released with the WebView.
+    unsafe { webview.add_WebMessageReceived(&handler, &mut registration)? };
+    Ok(())
+}
+
 /// The same authenticated local page powers both standalone destinations.
-fn run(url: &str, ready: mpsc::Sender<usize>) -> Result<()> {
+fn run(url: &str, is_dark: bool, ready: mpsc::Sender<usize>) -> Result<()> {
     // SAFETY: All Windows and COM calls stay on the owning STA. The controller
     // pointer is removed before the controller goes out of scope.
     unsafe {
@@ -348,6 +416,7 @@ fn run(url: &str, ready: mpsc::Sender<usize>) -> Result<()> {
             Some(instance),
             None,
         )?;
+        paint_frame(handle, is_dark);
         let controller = create_view(handle)?;
         // Dropping a file or a URL must not replace the authenticated workspace.
         controller
@@ -356,6 +425,7 @@ fn run(url: &str, ready: mpsc::Sender<usize>) -> Result<()> {
         resize(handle, &controller)?;
         controller.SetIsVisible(true)?;
         let webview = controller.CoreWebView2()?;
+        follow_theme(handle, &webview)?;
         webview.Navigate(&HSTRING::from(url))?;
         messages::SetWindowLongPtrW(
             handle,
@@ -409,6 +479,13 @@ mod tests {
         std::fs::write(directory.join(FILE), "unknown")?;
         assert_eq!(saved(directory), "ask");
         Ok(())
+    }
+
+    /// A fixed preference must not depend on the current OS theme.
+    #[test]
+    fn resolves_fixed_themes_without_the_os() {
+        assert!(is_dark(DARK));
+        assert!(!is_dark(LIGHT));
     }
 
     /// Embedded clients must never accidentally trigger desktop UI.
